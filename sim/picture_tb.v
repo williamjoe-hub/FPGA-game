@@ -4,6 +4,8 @@ module picture_tb;
     reg [8:0] x=0,y=0;
     reg [2:0] mode=0;
     reg [2:0] pose=0;
+    reg boss_entering=0,boss_landing=0;
+    reg [4:0] boss_drop=0;
     reg [9:0] player_x=320,player_y=224;
     wire [11:0] rgb;
     always #5 clk=~clk;
@@ -12,7 +14,8 @@ module picture_tb;
         .mode(mode),.facing(3'd4),.player_x(player_x),.player_y(player_y),.player_pose(pose),
         .hearts(3'd4),.seconds_tens(4'd2),.seconds_ones(4'd7),
         .score_tens(4'd0),.score_ones(4'd8),.player_flash(1'b0),.muzzle(1'b1),
-        .boss_active(mode==1),.boss_warning(mode==1),.boss_health(4'd9),
+        .boss_active(mode==1),.boss_warning(mode==1 && !boss_entering),.boss_health(5'd24),
+        .boss_entering(boss_entering),.boss_landing(boss_landing),.boss_drop(boss_drop),
         .mobs_active(5'b10111),.mobs_fast(5'b00010),.mobs_flash(5'd0),
         .mobs_ranged(5'b00100),.mobs_warning(5'b00110),
         .mobs_x({10'd417,10'd0,10'd410,10'd239,10'd197}),.mobs_y({10'd225,10'd0,10'd154,10'd277,10'd194}),
@@ -59,6 +62,13 @@ module picture_tb;
         check_pixel(355,271,12'hf89);
         check_pixel(369,273,12'hf74);
         check_pixel(364,280,12'hfb6);
+        check_pixel(295,39,12'hfd7);
+        boss_entering=1; boss_drop=24;
+        check_pixel(152,44,12'hc76);
+        check_pixel(152,45,12'h223);
+        boss_landing=1; boss_drop=0;
+        check_pixel(318,180,12'hba6);
+        boss_entering=0; boss_landing=0;
         capture("../build/sim/battle.ppm");
         pose=3;
         capture("../build/sim/stride.ppm");

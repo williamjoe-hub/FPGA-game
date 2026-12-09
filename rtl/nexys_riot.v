@@ -32,7 +32,8 @@ module nexys_riot (
     wire spawn_preview;
     wire [3:0] seconds_tens,seconds_ones,score_tens,score_ones;
     wire player_flash,muzzle,boss_active,boss_warning;
-    wire [3:0] boss_health;
+    wire [4:0] boss_health,boss_drop;
+    wire boss_entering,boss_landing;
     wire [4:0] mobs_active,mobs_fast,mobs_flash,mobs_ranged,mobs_warning;
     wire [49:0] mobs_x,mobs_y;
     wire [11:0] shots_active;
@@ -86,6 +87,7 @@ module nexys_riot (
         .score_tens(score_tens),.score_ones(score_ones),
         .player_flash(player_flash),.muzzle(muzzle),.boss_active(boss_active),
         .boss_warning(boss_warning),.boss_health(boss_health),
+        .boss_entering(boss_entering),.boss_landing(boss_landing),.boss_drop(boss_drop),
         .mobs_active(mobs_active),.mobs_x(mobs_x),.mobs_y(mobs_y),
         .mobs_fast(mobs_fast),.mobs_flash(mobs_flash),.shots_active(shots_active),
         .mobs_ranged(mobs_ranged),.mobs_warning(mobs_warning),
@@ -101,6 +103,7 @@ module nexys_riot (
         .score_tens(score_tens),.score_ones(score_ones),
         .player_flash(player_flash),.muzzle(muzzle),.boss_active(boss_active),
         .boss_warning(boss_warning),.boss_health(boss_health),
+        .boss_entering(boss_entering),.boss_landing(boss_landing),.boss_drop(boss_drop),
         .mobs_active(mobs_active),.mobs_x(mobs_x),.mobs_y(mobs_y),
         .mobs_fast(mobs_fast),.mobs_flash(mobs_flash),.shots_active(shots_active),
         .mobs_ranged(mobs_ranged),.mobs_warning(mobs_warning),

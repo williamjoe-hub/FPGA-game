@@ -2,9 +2,9 @@
   "target": "Nexys A7-100T",
   "part": "xc7a100tcsg324-1",
   "bitstreamId": "0x03631093",
-  "sha256": "343bceb2e2b8c4a9c8e29b946f6cdbedd7eb4a7d8e2a04a419953a830c3ffacf",
+  "sha256": "c0f9830df785d6fc10b108a0249904c1b4c0ef58499cfc7c23c221520f366f4a",
   "bytes": 3825891,
-  "timingMhz": 104.24,
+  "timingMhz": 100.62,
   "requiredMhz": 100,
   "simulationsPassed": [
     "core",
@@ -12,5 +12,6 @@
     "keyboard",
     "picture"
   ],
-  "programmed": false
+  "programmed": false,
+  "routeSeed": 23
 }

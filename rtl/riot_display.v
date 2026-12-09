@@ -9,7 +9,9 @@ module riot_display (
     input wire [2:0] hearts,
     input wire [3:0] seconds_tens,seconds_ones,score_tens,score_ones,
     input wire player_flash,muzzle,boss_active,boss_warning,
-    input wire [3:0] boss_health,level,experience,experience_goal,
+    input wire [4:0] boss_health,boss_drop,
+    input wire boss_entering,boss_landing,
+    input wire [3:0] level,experience,experience_goal,
     input wire [4:0] mobs_active,mobs_fast,mobs_flash,
     input wire [4:0] mobs_ranged,mobs_warning,
     input wire [2:0] offer_left,offer_center,offer_right,
@@ -71,24 +73,32 @@ module riot_display (
     wire [6:0] bolt_pixel;
     wire [4:0] warning_pixel;
     wire [5:0] radar_pixel;
+    wire boss_impact_pixel;
     // Both positions share the same low six bits, so the radar dots use
     // one coordinate calculation whether the panel is on the right or left.
     wire radar_on_left=player_x>=556 && player_y>=392;
     genvar i;
     generate for (i=0;i<=BOSS_SLOT;i=i+1) begin: boxes
         reg [9:0] dx,dy;
+        wire [9:0] drop = i==BOSS_SLOT ? {5'd0,boss_drop} : 10'd0;
+        wire [9:0] sprite_y = dy+drop;
         always @(posedge clk) begin
             dx<=world_x+10'd16-mobs_x[10*i+:10];
             dy<=world_y+10'd16-mobs_y[10*i+:10];
         end
         // Trim the transparent perimeter so adjacent mobs remain readable.
-        assign mob_box[i]=mobs_active[i] && dx<32 && dy<32;
+        assign mob_box[i]=mobs_active[i] && dx<32 && sprite_y<32;
         assign mob_in_shape[i] = dx>=4 && dx<28 && dy>=3 && dy<29;
         assign warning_pixel[i] = mobs_warning[i] && dx<32 && dy<32 &&
                                   ((dx<3 || dx>=29) && (dy<9 || dy>=23) ||
                                    (dy<3 || dy>=29) && (dx<9 || dx>=23));
         assign local_x[5*i+:5]=mobs_left[i] ? ~dx[4:0] : dx[4:0];
-        assign local_y[5*i+:5]=dy[4:0];
+        assign local_y[5*i+:5]=sprite_y[4:0];
+        if (i==BOSS_SLOT) begin: impact
+            assign boss_impact_pixel=boss_landing &&
+                ((dy>=26 && dy<29 && (dx>=1009 || dx<47)) ||
+                 (dy>=30 && dy<32 && (dx>=1017 || dx<39)));
+        end
     end
     for (i=0;i<12;i=i+1) begin: player_shots
         reg [9:0] dx,dy;
@@ -224,7 +234,7 @@ module riot_display (
     wire [2:0] card_offer = y<147 ? offer_left : y<185 ? offer_center : offer_right;
     wire [8:0] card_top = y<147 ? 9'd110 : y<185 ? 9'd148 : 9'd186;
     wire [8:0] card_y = y-card_top;
-    wire card = upgrade && x>=88 && x<312 && y>=110 && y<223 && card_y<33;
+    wire card = upgrade && card_offer!=7 && x>=88 && x<312 && y>=110 && y<223 && card_y<33;
     wire [11:0] card_ink = y<147 ? 12'hfb8 : y<185 ? 12'h9df : 12'hbfa;
     function [79:0] upgrade_label;
         input [2:0] offer;
@@ -236,7 +246,6 @@ module riot_display (
                 3: upgrade_label="MOVE SPEED";
                 4: upgrade_label="HEAL      ";
                 5: upgrade_label="RANGE     ";
-                6: upgrade_label="GUARD     ";
                 default: upgrade_label=0;
             endcase
         end
@@ -279,6 +288,12 @@ module riot_display (
             glyph_y=ty[3:1];
             character=x<288 ? "L" : x<304 ? "V" : "0"+level;
             text_color=12'h9df;
+        end else if (mode==1 && boss_entering && in_rect(x,y,168,49,232,63)) begin
+            message="            BOSS";
+            tx=x-168; ty=y-49;
+            glyph_x=tx[3:1]; glyph_y=ty[3:1];
+            text_color=12'hfec;
+            character=message[({4'd0,~tx[7:4]}<<3)+:8];
         end else if (upgrade && in_rect(x,y,72,74,328,102)) begin
             message="        LEVEL UP";
             tx=x-72; ty=y-74;
@@ -364,9 +379,10 @@ module riot_display (
         end
         if (boss_active && x>=104 && x<296 && y>=37 && y<41) begin
             backdrop=12'h555;
-            if (x < 9'd104 + {1'b0,boss_health,4'd0}) backdrop=boss_warning ? 12'hfd7 : 12'hc76;
+            if (x < 9'd104 + {1'b0,boss_health,3'd0}) backdrop=boss_warning ? 12'hfd7 : 12'hc76;
         end
         if (mode==1 && arena) begin
+            if (boss_impact_pixel) backdrop=12'hba6;
             if (incoming_mark) begin overlay=12'hfb6; paint_overlay=1; end
             if (|(warning_pixel & mobs_fast)) begin overlay=12'hfc7; paint_overlay=1; end
             if (|(warning_pixel & mobs_ranged)) begin overlay=12'hc8f; paint_overlay=1; end
@@ -375,6 +391,10 @@ module riot_display (
             if (|(bolt_pixel[6:3])) begin overlay=12'he9f; paint_overlay=1; end
             if (|(bolt_pixel[2:0])) begin overlay=12'hf86; paint_overlay=1; end
             if (muzzle && flash_pixel) begin overlay=12'hff9; paint_overlay=1; end
+            if (boss_entering && in_rect(x,y,152,44,248,67)) begin
+                overlay=(y==44 || y==66) ? 12'hc76 : 12'h223;
+                paint_overlay=1;
+            end
             if (radar_window) begin
                 paint_overlay=1;
                 overlay=radar_grid ? 12'h245 : 12'h123;

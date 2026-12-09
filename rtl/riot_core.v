@@ -21,7 +21,9 @@ module riot_core #(
     output wire muzzle,
     output reg boss_active,
     output wire boss_warning,
-    output wire [3:0] boss_health,
+    output wire [4:0] boss_health,
+    output wire boss_entering, boss_landing,
+    output wire [4:0] boss_drop,
     output reg [4:0] mobs_active,
     output wire [49:0] mobs_x, mobs_y,
     output wire [14:0] mobs_pose,
@@ -62,6 +64,11 @@ module riot_core #(
     localparam integer BOSS_PERIOD = TICKS_PER_SECOND*3;
     localparam integer WARNING_TICKS = TICKS_PER_SECOND*2/3;
     localparam integer BOSS_SLOT = 4;
+    localparam [4:0] BOSS_MAX_HP = 24;
+    localparam integer BOSS_INTRO_TICKS = TICKS_PER_SECOND*4/9;
+    localparam integer BOSS_LANDING_TICKS = TICKS_PER_SECOND/9;
+    localparam [3:0] FIRST_LEVEL_GOAL = 3;
+    localparam [2:0] NO_OFFER = 7;
     localparam integer LAST_NORMAL_SLOT = BOSS_SLOT-1;
     localparam integer OPENING_WARNING = TICKS_PER_SECOND/3;
     localparam integer OPENING_PAUSE = TICKS_PER_SECOND/12;
@@ -72,6 +79,7 @@ module riot_core #(
     reg [3:0] slot;
     reg [7:0] tick_count;
     reg [7:0] spawn_wait, boss_wait, grace;
+    reg [5:0] boss_intro_ticks;
     reg [1:0] opening_spawns;
     reg [4:0] motion_phase;
     reg [2:0] player_walk_hold;
@@ -93,7 +101,7 @@ module riot_core #(
     reg spawn_on_side, spawn_to_right, spawn_to_bottom, spawn_offset_positive;
     reg [9:0] spawn_offset;
     reg [9:0] enemy_x [0:BOSS_SLOT], enemy_y [0:BOSS_SLOT];
-    reg [3:0] enemy_hp [0:BOSS_SLOT];
+    reg [4:0] enemy_hp [0:BOSS_SLOT];
     reg [2:0] enemy_light [0:BOSS_SLOT];
     reg [9:0] shot_x [0:11], shot_y [0:11];
     reg [2:0] shot_dir [0:11], shot_damage [0:11];
@@ -115,8 +123,11 @@ module riot_core #(
 
     assign player_flash = grace != 0 && grace[2];
     assign muzzle = flash_time != 0;
-    assign boss_health = boss_active ? enemy_hp[BOSS_SLOT] : 4'd0;
-    assign boss_warning = boss_active && boss_wait <= WARNING_TICKS;
+    assign boss_health = boss_active ? enemy_hp[BOSS_SLOT] : 5'd0;
+    assign boss_entering = boss_active && boss_intro_ticks!=0;
+    assign boss_landing = boss_entering && boss_intro_ticks<=BOSS_LANDING_TICKS;
+    assign boss_drop = boss_entering && !boss_landing ? boss_intro_ticks-BOSS_LANDING_TICKS : 5'd0;
+    assign boss_warning = boss_active && !boss_entering && boss_wait <= WARNING_TICKS;
     assign player_pose = player_walk_hold!=0 ? {1'b0,motion_phase[4:3]}+3'd1 : 3'd0;
     genvar n;
     generate
@@ -130,7 +141,8 @@ module riot_core #(
                 ((mobs_ranged[n] && enemy_cooldown[n] <= RANGED_WARNING) ||
                  (mobs_fast[n] && enemy_cooldown[n] <= RANGED_WARNING &&
                   enemy_cooldown[n] > DASH_TICKS));
-            assign mobs_pose[n*3+:3] = lunging || enemy_strike[n]>CAST_POSE/2 ? 3'd6 :
+            assign mobs_pose[n*3+:3] = n==BOSS_SLOT && boss_landing ? 3'd5 :
+                lunging || enemy_strike[n]>CAST_POSE/2 ? 3'd6 :
                 (mobs_warning[n] || (n==BOSS_SLOT && boss_warning)) ? 3'd5 :
                 enemy_strike[n]!=0 ? 3'd7 :
                 enemy_walk_hold[n]!=0 ? {1'b0,stride}+3'd1 : 3'd0;
@@ -242,7 +254,7 @@ module riot_core #(
     wire [9:0] bolt_next_y = advance(work_y,0,FIELD_Y,bolt_speed,projectile_axes[2],projectile_axes[3]);
     wire [2:0] accepted_offer = choice[0] ? offer_left : choice[1] ? offer_center : offer_right;
     wire ranged_in_position = mobs_ranged[mob_slot] && delta_x<128 && delta_y<128;
-    wire moving_mob = !(active_boss && boss_warning) &&
+    wire moving_mob = !(active_boss && (boss_warning || boss_entering)) &&
                       !ranged_in_position && !mobs_warning[mob_slot];
     wire boss_due = !boss_active && seconds_tens==3 && seconds_ones==0;
     wire spawn_fast = spawn_kind[2:1]==2'b00;
@@ -300,7 +312,7 @@ module riot_core #(
         hit = 0;
         hit_slot = 0;
         for (integer i=0; i<=BOSS_SLOT; i=i+1) begin
-            if (mobs_active[i] &&
+            if (mobs_active[i] && !(i==BOSS_SLOT && boss_entering) &&
                 (i==BOSS_SLOT ?
                     within_reach(object_delta_x[i],13) && within_reach(object_delta_y[i],13) :
                     within_reach(object_delta_x[i],8) && within_reach(object_delta_y[i],9))) begin
@@ -340,7 +352,7 @@ module riot_core #(
             fire_now <= 0;
             spread_now <= 0;
             held <= 0; aim_held <= 0;
-            experience <= 0; experience_goal <= 2;
+            experience <= 0; experience_goal <= FIRST_LEVEL_GOAL;
             level <= 1; power <= 1; haste <= 0; quick <= 0; triple <= 0; long_range <= 0;
             offer_left <= 0; offer_center <= 0; offer_right <= 0;
             slide_axis <= 0; spawn_kind <= 0;
@@ -360,6 +372,7 @@ module riot_core #(
             spawn_preview <= 0;
             spawn_x <= 0; spawn_y <= 0;
             boss_wait <= 0;
+            boss_intro_ticks <= 0;
             grace <= 0;
             shot_wait <= 0;
             flash_time <= 0;
@@ -393,7 +406,7 @@ module riot_core #(
                 WAIT_FRAME: if (frame_tick) begin
                     fire_previous <= fire;
                     if (mode == UPGRADE) begin
-                        if (|choice) begin
+                        if ((|choice) && accepted_offer!=NO_OFFER) begin
                             case (accepted_offer)
                                 0: power <= power+1'b1;
                                 1: haste <= haste+1'b1;
@@ -401,11 +414,9 @@ module riot_core #(
                                 3: quick <= quick+1'b1;
                                 4: hearts <= hearts>=4 ? 3'd5 : hearts+2'd2;
                                 5: long_range <= 1;
-                                6: grace <= TICKS_PER_SECOND*3/2;
                                 default: begin end
                             endcase
                             level <= level+1'b1;
-                            if (accepted_offer!=6 && grace < HIT_GRACE) grace <= HIT_GRACE;
                             mode <= PLAY;
                         end
                     end else if (mode != PLAY) begin
@@ -422,11 +433,12 @@ module riot_core #(
                             opening_spawns <= 2;
                             spawn_preview <= 0;
                             boss_wait <= BOSS_PERIOD;
+                            boss_intro_ticks <= 0;
                             grace <= 0; shot_wait <= 0; flash_time <= 0;
                             next_group <= 0;
                             boss_active <= 0;
                             mobs_active <= 0; mobs_fast <= 0; mobs_ranged <= 0;
-                            experience <= 0; experience_goal <= 2; level <= 1;
+                            experience <= 0; experience_goal <= FIRST_LEVEL_GOAL; level <= 1;
                             power <= 1; haste <= 0; quick <= 0; triple <= 0; long_range <= 0;
                             shots_active <= 0; bolts_active <= 0;
                         end
@@ -448,7 +460,8 @@ module riot_core #(
                     if (shot_wait != 0) shot_wait <= shot_wait - 1'b1;
                     if (flash_time != 0) flash_time <= flash_time - 1'b1;
                     if (spawn_wait != 0) spawn_wait <= spawn_wait - 1'b1;
-                    if (boss_active && boss_wait != 0) boss_wait <= boss_wait - 1'b1;
+                    if (boss_entering) boss_intro_ticks <= boss_intro_ticks-1'b1;
+                    else if (boss_active && boss_wait!=0) boss_wait <= boss_wait-1'b1;
                     slot <= 0;
                     slide_axis <= 0;
                     step <= PLAYER_CANDIDATE;
@@ -512,7 +525,7 @@ module riot_core #(
                             if (enemy_cooldown[mob_slot]==RANGED_WARNING)
                                 mobs_left[mob_slot] <= player_x<work_x;
                         end
-                        if (active_boss && boss_wait==WARNING_TICKS) begin
+                        if (active_boss && boss_warning && boss_wait==WARNING_TICKS) begin
                             boss_aim <= toward_player;
                             boss_aim_x <= work_x;
                             boss_aim_y <= work_y;
@@ -610,8 +623,9 @@ module riot_core #(
                             mobs_left[mob_slot] <= player_x < next_x;
                             mobs_active[mob_slot] <= 1;
                             if (mob_slot==BOSS_SLOT) begin
-                                enemy_hp[BOSS_SLOT] <= 12;
+                                enemy_hp[BOSS_SLOT] <= BOSS_MAX_HP;
                                 boss_active <= 1;
+                                boss_intro_ticks <= BOSS_INTRO_TICKS;
                                 boss_wait <= BOSS_PERIOD;
                             end else begin
                                 enemy_hp[mob_slot] <= spawn_fast ? 4'd3 : spawn_ranged ? 4'd4 : 4'd5;
@@ -716,7 +730,7 @@ module riot_core #(
                     else begin slot <= slot + 1'b1; step <= BOLTS; end
                 end
                 FIRE_BOSS: begin
-                    if (boss_active && boss_wait == 0) begin
+                    if (boss_active && !boss_entering && boss_wait==0) begin
                         for (k=0; k<3; k=k+1) begin
                             bolt_x[k] <= advance(boss_aim_x,0,FIELD_X,15,boss_axes[2] && k==2 || boss_axes[3] && k==0,
                                                  boss_axes[2] && k==0 || boss_axes[3] && k==2);
@@ -750,7 +764,7 @@ module riot_core #(
                 end
                 CONTACT_DELTA: step <= CONTACT_READ;
                 CONTACT_READ: begin
-                    if (mobs_active[mob_slot] && contact_hit) begin
+                    if (mobs_active[mob_slot] && contact_hit && !(active_boss && boss_entering)) begin
                         damage_player();
                         if (grace==0 && hearts!=0 && !mobs_warning[mob_slot] && !(active_boss && boss_warning)) begin
                             enemy_strike[mob_slot] <= CAST_POSE;
@@ -766,7 +780,8 @@ module riot_core #(
                         experience_goal <= experience_goal+1'b1;
                         offer_left <= !long_range && !rng[0] ? 5 : 0;
                         offer_center <= quick<2 && (haste==4 || rng[1]) ? 3 : 1;
-                        offer_right <= !triple && (hearts==5 || rng[2]) ? 2 : hearts==5 ? 6 : 4;
+                        offer_right <= !triple && (hearts==5 || rng[2]) ? 2 :
+                                       hearts<5 ? 4 : NO_OFFER;
                         mode <= UPGRADE;
                     end
                     step <= WAIT_FRAME;
