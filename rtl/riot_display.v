@@ -5,6 +5,7 @@ module riot_display (
     input wire visible, hs,vs,
     input wire [2:0] mode, facing,
     input wire second_stage,
+    input wire shotgun_selected,
     input wire [9:0] player_x,player_y,
     input wire [2:0] player_pose,
     input wire [2:0] hearts,
@@ -243,11 +244,12 @@ module riot_display (
     wire [11:0] card_ink = y<147 ? 12'hfb8 : y<185 ? 12'h9df : 12'hbfa;
     function [79:0] upgrade_label;
         input [2:0] offer;
+        input shotgun;
         begin
             case (offer)
                 0: upgrade_label="DAMAGE    ";
                 1: upgrade_label="FIRE RATE ";
-                2: upgrade_label="TRIPLE    ";
+                2: upgrade_label=shotgun ? "PELLETS   " : "TRIPLE    ";
                 3: upgrade_label="MOVE SPEED";
                 4: upgrade_label="HEAL      ";
                 5: upgrade_label="RANGE     ";
@@ -277,9 +279,15 @@ module riot_display (
             glyph_x=tx[3:1]; glyph_y=ty[3:1];
             text_color=stage_selected ? stage_ink : 12'habc;
             character=message[({4'd0,~tx[7:4]}<<3)+:8];
-        end else if (lobby && in_rect(x,y,120,232,280,246)) begin
+        end else if (lobby && in_rect(x,y,88,229,312,243)) begin
+            message=shotgun_selected ? "TAB SG12        " : "TAB P12         ";
+            tx=x-88; ty=y-229;
+            glyph_x=tx[3:1]; glyph_y=ty[3:1];
+            text_color=shotgun_selected ? 12'hfa9 : 12'h8dc;
+            character=message[({4'd0,~tx[7:4]}<<3)+:8];
+        end else if (lobby && in_rect(x,y,120,255,280,269)) begin
             message="ENTER PLAY      ";
-            tx=x-120; ty=y-232;
+            tx=x-120; ty=y-255;
             glyph_x=tx[3:1]; glyph_y=ty[3:1];
             text_color=12'hde9;
             character=message[({4'd0,~tx[7:4]}<<3)+:8];
@@ -324,7 +332,7 @@ module riot_display (
             text_color=12'hfec;
             character=message[({5'd0,~tx[7:5]}<<3)+:8];
         end else if (card && card_y>=9 && card_y<23 && x>=104 && x<280) begin
-            message={48'd0,upgrade_label(card_offer)};
+            message={48'd0,upgrade_label(card_offer,shotgun_selected)};
             tx=x-120;
             ty=card_y-9;
             glyph_x=x[3:1]-3'd4;
@@ -431,8 +439,8 @@ module riot_display (
             if (incoming_mark) begin overlay=12'hfb6; paint_overlay=1; end
             if (|(warning_pixel & mobs_fast)) begin overlay=12'hfc7; paint_overlay=1; end
             if (|(warning_pixel & mobs_ranged)) begin overlay=12'hc8f; paint_overlay=1; end
-            if (weapon_pixel) begin overlay=12'hbcb; paint_overlay=1; end
-            if (|(shot_pixel)) begin overlay=12'hfd9; paint_overlay=1; end
+            if (weapon_pixel) begin overlay=shotgun_selected ? 12'hca8 : 12'hbcb; paint_overlay=1; end
+            if (|(shot_pixel)) begin overlay=shotgun_selected ? 12'hfb8 : 12'hfd9; paint_overlay=1; end
             if (|(bolt_pixel[6:3])) begin overlay=12'he9f; paint_overlay=1; end
             if (|(bolt_pixel[2:0])) begin overlay=12'hf86; paint_overlay=1; end
             if (muzzle && flash_pixel) begin overlay=12'hff9; paint_overlay=1; end

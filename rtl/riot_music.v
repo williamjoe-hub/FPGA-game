@@ -4,7 +4,7 @@ module riot_music (
     input wire clk, reset, mute,
     input wire [2:0] mode,
     input wire boss_active,
-    input wire shot_sound, hit_sound, hurt_sound,
+    input wire shot_sound, hit_sound, hurt_sound, shotgun_selected,
     output reg pwm
 );
     // The 100 MHz board clock gives a 48.8 kHz sample rate and 390 kHz PWM.
@@ -163,7 +163,10 @@ module riot_music (
                     playing_effect <= next_effect;
                     effect_phase <= 0;
                     case (next_effect)
-                        SHOT: begin effect_remaining <= 1320; effect_step <= 21000; end
+                        SHOT: begin
+                            effect_remaining <= shotgun_selected ? 13'd2120 : 13'd1320;
+                            effect_step <= shotgun_selected ? 20'd5100 : 20'd21000;
+                        end
                         HIT:  begin effect_remaining <= 2340; effect_step <= 31500; end
                         HURT: begin effect_remaining <= 4100; effect_step <= 5400; end
                         default: begin effect_remaining <= 0; effect_step <= 0; end

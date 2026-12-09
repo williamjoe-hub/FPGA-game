@@ -148,6 +148,14 @@ module keyboard_tb;
         board_left=1;
         repeat (5) next_frame();
         if (dut.second_stage) $fatal(1,"Board left did not select the Street");
+        send_byte(8'h0d,0); release_key(8'h0d,0);
+        next_frame();
+        if (!dut.shotgun_selected || dut.mode!==0) $fatal(1,"Short Tab press did not select the shotgun");
+        send_byte(8'h5a,0); release_key(8'h5a,0);
+        next_frame();
+        send_byte(8'h0d,0); release_key(8'h0d,0);
+        next_frame();
+        if (!dut.shotgun_selected || dut.mode!==1) $fatal(1,"Tab switched weapons in battle");
         $display("PASS PS/2 keyboard integration, aliases, multi-key movement, make/break, hold fire, restart, timeout recovery, and board controls");
         $finish;
     end

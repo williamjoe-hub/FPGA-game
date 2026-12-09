@@ -23,11 +23,11 @@ module nexys_riot (
     wire [5:0] controls;
     wire [3:0] keyboard_direction, keyboard_aim;
     wire [2:0] keyboard_choice;
-    wire keyboard_fire, keyboard_escape, keyboard_press;
+    wire keyboard_fire, keyboard_escape, keyboard_press, keyboard_weapon;
     // A three-sample debounce adds no extra clock domain.
     wire [5:0] stable_sample;
     wire [2:0] mode,facing;
-    wire second_stage;
+    wire second_stage, shotgun_selected;
     wire [2:0] hearts;
     wire [9:0] player_x,player_y,spawn_x,spawn_y;
     wire [2:0] player_pose;
@@ -54,6 +54,8 @@ module nexys_riot (
     reg [5:0] prev_sample=0, older_sample=0;
     reg [5:0] filtered=0;
     reg keyboard_press_pending=0;
+    reg weapon_press_pending=0;
+    reg board_up_previous=0;
     reg [2:0] keyboard_choice_pending=0, board_choice_previous=0;
     wire [2:0] board_choice={filtered[0],filtered[4],filtered[1]};
     wire [2:0] choice=(mode==3'd4 ? (board_choice & ~board_choice_previous) : 3'd0)
@@ -66,10 +68,14 @@ module nexys_riot (
         if (reset || keyboard_escape) keyboard_press_pending <= 0;
         else if (keyboard_press && (mode != 3'd1 || keyboard_fire)) keyboard_press_pending <= 1;
         else if (frame_tick) keyboard_press_pending <= 0;
+        if (reset || keyboard_escape || mode!=3'd0 || frame_tick) weapon_press_pending <= 0;
+        else if (keyboard_weapon) weapon_press_pending <= 1;
         if (reset || keyboard_escape || (mode!=3'd4 && mode!=3'd0) || frame_tick) keyboard_choice_pending <= 0;
         else keyboard_choice_pending <= keyboard_choice_pending | keyboard_choice;
         if (reset) board_choice_previous <= 0;
         else if (frame_tick) board_choice_previous <= board_choice;
+        if (reset) board_up_previous <= 0;
+        else if (frame_tick) board_up_previous <= filtered[3];
     end
     always @(posedge CLK100MHZ) begin
         if (reset) begin prev_sample<=0; older_sample<=0; filtered<=0; end
@@ -81,7 +87,7 @@ module nexys_riot (
     assign LED={mode==2,mode==3,boss_active,hearts>=5,hearts>=4,hearts>=3,hearts>=2,hearts>=1};
     wire music_pwm;
     riot_music music(.clk(CLK100MHZ),.reset(reset),.mute(mute_sync[1]),
-        .mode(mode),.boss_active(boss_active),.shot_sound(shot_sound),
+        .mode(mode),.boss_active(boss_active),.shot_sound(shot_sound),.shotgun_selected(shotgun_selected),
         .hit_sound(hit_sound),.hurt_sound(hurt_sound),.pwm(music_pwm));
     // The board's analog pull-up supplies high; the FPGA only drives low.
     assign AUD_PWM = music_pwm ? 1'bz : 1'b0;
@@ -92,10 +98,13 @@ module nexys_riot (
     ps2_keyboard keyboard(.clk(CLK100MHZ),.reset(reset),
         .ps2_clk(PS2_CLK),.ps2_data(PS2_DATA),.direction(keyboard_direction),
         .fire(keyboard_fire),.escape(keyboard_escape),
-        .action_press(keyboard_press),.aim(keyboard_aim),.choice_press(keyboard_choice));
+        .action_press(keyboard_press),.aim(keyboard_aim),.choice_press(keyboard_choice),
+        .weapon_press(keyboard_weapon));
     riot_core game(.clk(CLK100MHZ),.reset(reset),.return_to_lobby(keyboard_escape),.frame_tick(frame_tick),
         .buttons(controls[3:0]),.fire(controls[4]),.spread(controls[5]),
         .aim(keyboard_aim),.choice(choice),
+        .weapon_select(weapon_press_pending | keyboard_weapon | (filtered[3] & ~board_up_previous)),
+        .shotgun_selected(shotgun_selected),
         .mode(mode),.second_stage(second_stage),.player_x(player_x),.player_y(player_y),.facing(facing),.hearts(hearts),
         .seconds_tens(seconds_tens),.seconds_ones(seconds_ones),
         .score_tens(score_tens),.score_ones(score_ones),
@@ -113,6 +122,7 @@ module nexys_riot (
         .level(level),.experience(experience),.experience_goal(experience_goal));
     riot_display display(.clk(CLK100MHZ),.screen_x(scan_x[9:1]),.screen_y(scan_y[9:1]),
         .visible(visible),.hs(hs),.vs(vs),.mode(mode),.second_stage(second_stage),.facing(facing),
+        .shotgun_selected(shotgun_selected),
         .player_x(player_x),.player_y(player_y),.hearts(hearts),
         .seconds_tens(seconds_tens),.seconds_ones(seconds_ones),
         .score_tens(score_tens),.score_ones(score_ones),

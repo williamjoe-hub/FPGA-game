@@ -11,8 +11,10 @@ module riot_core #(
     input wire [2:0] choice,
     input wire fire,
     input wire spread,
+    input wire weapon_select,
     output reg [2:0] mode,
     output reg second_stage,
+    output reg shotgun_selected,
     output reg [9:0] player_x, player_y,
     output wire [2:0] player_pose,
     output reg [2:0] facing,
@@ -55,7 +57,7 @@ module riot_core #(
                SPAWN_CHECK = 22, ENEMY_FIRE = 23, FINISH_FRAME = 24,
                PLAYER_TEST = 25, MOB_TEST = 26, SPAWN_TEST = 27,
                SHOT_DELTA = 28, MOB_PLAN = 29, CONTACT_DELTA = 30, BOLT_TEST = 31,
-               SPAWN_PLAN = 32;
+               SPAWN_PLAN = 32, SHOT_VELOCITY = 33;
     localparam RIGHT = 0, LEFT = 1, DOWN = 2, UP = 3;
     localparam [9:0] MIN_X=16, MAX_X=623, MIN_Y=16, MAX_Y=431;
     localparam [9:0] FIELD_X=639, FIELD_Y=447;
@@ -91,7 +93,7 @@ module riot_core #(
     reg [3:0] enemy_strike [0:BOSS_SLOT];
     reg [4:0] shot_wait;
     reg [1:0] next_group;
-    reg [1:0] launch_index;
+    reg [2:0] launch_index;
     reg [15:0] rng;
     reg [2:0] flash_time;
     reg fire_previous, fire_now, spread_now;
@@ -115,6 +117,7 @@ module riot_core #(
     reg [2:0] boss_aim;
     reg [9:0] work_x, work_y, next_x, next_y, delta_x, delta_y;
     reg [2:0] work_dir;
+    reg signed [4:0] velocity_x, velocity_y;
     reg [2:0] target_slot;
     reg target_hit;
     reg [9:0] boss_aim_x, boss_aim_y;
@@ -241,8 +244,8 @@ module riot_core #(
     wire [3:0] boss_axes = direction_axes(boss_aim);
     wire [2:0] bolt_origin = mob_slot + 3'd3;
     wire [3:0] group_base = {2'd0,next_group} + {1'b0,next_group,1'b0};
-    wire [3:0] firing_slot = group_base + launch_index;
-    wire [9:0] shot_speed = work_dir[2] ? 10'd5 : 10'd7;
+    wire [3:0] firing_slot = shotgun_selected ? {1'b0,launch_index} : group_base + launch_index;
+    wire [2:0] last_pellet = triple || spread_now ? 3'd6 : 3'd4;
     wire [9:0] bolt_speed = work_dir[2] && motion_phase[0] ? 10'd1 : 10'd2;
     wire [9:0] player_shot_x = advance(player_x,0,FIELD_X,13,facing_axes[0],facing_axes[1]);
     wire [9:0] player_shot_y = advance(player_y,0,FIELD_Y,13,facing_axes[2],facing_axes[3]);
@@ -252,8 +255,40 @@ module riot_core #(
     wire [9:0] lane_y = advance(next_y,0,FIELD_Y,10,
         (facing_axes[0] && launch_index==2) || (facing_axes[1] && launch_index==0),
         (facing_axes[0] && launch_index==0) || (facing_axes[1] && launch_index==2));
-    wire [9:0] shot_next_x = advance(work_x,0,FIELD_X,shot_speed,projectile_axes[0],projectile_axes[1]);
-    wire [9:0] shot_next_y = advance(work_y,0,FIELD_Y,shot_speed,projectile_axes[2],projectile_axes[3]);
+    // Positive drift is clockwise from the aim. Outer pellets travel a wider angle.
+    function [9:0] shot_velocity;
+        input [2:0] dir;
+        input [3:0] shot_slot;
+        input shotgun;
+        reg signed [4:0] drift, dx, dy;
+        begin
+            case (shot_slot)
+                0: drift=-2;
+                1: drift=-1;
+                3: drift=1;
+                4: drift=2;
+                5: drift=-3;
+                6: drift=3;
+                default: drift=0;
+            endcase
+            if (!shotgun) drift=0;
+            case (dir)
+                0: begin dx=7; dy=drift; end
+                1: begin dx=-7; dy=-drift; end
+                2: begin dx=-drift; dy=7; end
+                3: begin dx=drift; dy=-7; end
+                4: begin dx=5'sd5-drift; dy=5'sd5+drift; end
+                5: begin dx=-5'sd5-drift; dy=5'sd5-drift; end
+                6: begin dx=5'sd5+drift; dy=-5'sd5+drift; end
+                7: begin dx=-5'sd5+drift; dy=-5'sd5-drift; end
+            endcase
+            shot_velocity={dx,dy};
+        end
+    endfunction
+    wire [4:0] speed_x=velocity_x[4] ? -velocity_x : velocity_x;
+    wire [4:0] speed_y=velocity_y[4] ? -velocity_y : velocity_y;
+    wire [9:0] shot_next_x = advance(work_x,0,FIELD_X,{5'd0,speed_x},!velocity_x[4],velocity_x[4]);
+    wire [9:0] shot_next_y = advance(work_y,0,FIELD_Y,{5'd0,speed_y},!velocity_y[4],velocity_y[4]);
     wire [9:0] bolt_next_x = advance(work_x,0,FIELD_X,bolt_speed,projectile_axes[0],projectile_axes[1]);
     wire [9:0] bolt_next_y = advance(work_y,0,FIELD_Y,bolt_speed,projectile_axes[2],projectile_axes[3]);
     wire [2:0] accepted_offer = choice[0] ? offer_left : choice[1] ? offer_center : offer_right;
@@ -366,10 +401,14 @@ module riot_core #(
     endtask
 
     always @(posedge clk) begin
-        if (reset) second_stage <= 0;
+        if (reset) begin
+            second_stage <= 0;
+            shotgun_selected <= 0;
+        end
         else if (mode==TITLE && frame_tick && !return_to_lobby) begin
             if (choice[0] || (buttons[1] && !buttons[0])) second_stage <= 0;
             else if (choice[1] || (buttons[0] && !buttons[1])) second_stage <= 1;
+            if (weapon_select) shotgun_selected <= ~shotgun_selected;
         end
     end
 
@@ -680,6 +719,10 @@ module riot_core #(
                 end
                 SHOTS: begin
                     work_x <= shot_x[slot]; work_y <= shot_y[slot]; work_dir <= shot_dir[slot];
+                    step <= SHOT_VELOCITY;
+                end
+                SHOT_VELOCITY: begin
+                    {velocity_x,velocity_y} <= shot_velocity(work_dir,slot,shotgun_selected);
                     step <= SHOT_ADVANCE;
                 end
                 SHOT_ADVANCE: begin
@@ -730,14 +773,16 @@ module riot_core #(
                     end else step <= BOLTS;
                 end
                 FIRE_LANES: begin
-                        shots_active[firing_slot] <= spread_now || launch_index == 1;
-                        shot_x[firing_slot] <= spread_now ? lane_x : next_x;
-                        shot_y[firing_slot] <= spread_now ? lane_y : next_y;
+                        shots_active[firing_slot] <= shotgun_selected || spread_now || launch_index == 1;
+                        shot_x[firing_slot] <= !shotgun_selected && spread_now ? lane_x : next_x;
+                        shot_y[firing_slot] <= !shotgun_selected && spread_now ? lane_y : next_y;
                         shot_dir[firing_slot] <= facing;
-                        shot_age[firing_slot] <= long_range ? 52 : spread_now ? 24 : 35;
+                        shot_age[firing_slot] <= shotgun_selected ? (long_range ? 6'd22 : 6'd15) :
+                                                long_range ? 6'd52 : spread_now ? 6'd24 : 6'd35;
                         shot_damage[firing_slot] <= power;
-                        if (launch_index == 2) begin
-                            shot_wait <= spread_now ? 5'd19-{haste,1'b0} : 5'd9-{2'b0,haste};
+                        if (launch_index == (shotgun_selected ? last_pellet : 3'd2)) begin
+                            shot_wait <= shotgun_selected ? 5'd29-{2'b0,haste} :
+                                         spread_now ? 5'd19-{haste,1'b0} : 5'd9-{2'b0,haste};
                             next_group <= next_group + 1'b1;
                             flash_time <= 3;
                             shot_sound <= 1;

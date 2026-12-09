@@ -1,10 +1,10 @@
 `timescale 1ns/1ps
 module core_tb;
-    reg clk=0, reset=1, return_to_lobby=0, frame_tick=0, fire=0, spread=0;
+    reg clk=0, reset=1, return_to_lobby=0, frame_tick=0, fire=0, spread=0, weapon_select=0;
     reg [3:0] buttons=0, aim=0;
     reg [2:0] choice=0;
     wire [2:0] mode,facing;
-    wire second_stage;
+    wire second_stage, shotgun_selected;
     wire [9:0] player_x,player_y,spawn_x,spawn_y;
     wire [2:0] player_pose;
     wire [14:0] mobs_pose;
@@ -22,6 +22,7 @@ module core_tb;
     riot_core #(.TICKS_PER_SECOND(24)) dut(
         .clk(clk),.reset(reset),.return_to_lobby(return_to_lobby),.frame_tick(frame_tick),
         .buttons(buttons),.aim(aim),.choice(choice),.second_stage(second_stage),
+        .weapon_select(weapon_select),.shotgun_selected(shotgun_selected),
         .fire(fire),.spread(spread),.mode(mode),.player_x(player_x),.player_y(player_y),
         .facing(facing),.hearts(hearts),.seconds_tens(seconds_tens),
         .seconds_ones(seconds_ones),.score_tens(score_tens),.score_ones(score_ones),
@@ -251,6 +252,27 @@ module core_tb;
         @(negedge clk); return_to_lobby=1;
         @(negedge clk); return_to_lobby=0;
         if (mode!==0 || !second_stage) $fatal(1,"Lobby return should remember the selection");
+        weapon_select=1; step_frame(); weapon_select=0;
+        if (mode!==0 || !shotgun_selected) $fatal(1,"Lobby shotgun selection");
+        fire=1; step_frame();
+        dut.spawn_wait=250;
+        weapon_select=1; step_frame(); weapon_select=0; fire=0;
+        if (!shotgun_selected || shots_active!==12'h01f || dut.shot_wait!==29)
+            $fatal(1,"Shotgun loadout must stay fixed and fire five pellets");
+        step_frame();
+        if (dut.shot_y[0]!==222 || dut.shot_y[2]!==224 || dut.shot_y[4]!==226 ||
+            dut.shot_x[0]!==340 || dut.shot_x[4]!==340)
+            $fatal(1,"Shotgun pellets must fan out from one muzzle");
+        repeat(17) step_frame();
+        if (shots_active!==0) $fatal(1,"Shotgun range");
+        dut.triple=1;
+        dut.shot_wait=0;
+        buttons=4'b0101;
+        fire=1; step_frame(); fire=0; buttons=0;
+        if (shots_active!==12'h07f) $fatal(1,"Pellet upgrade must fire seven");
+        step_frame();
+        if (dut.shot_x[5]-dut.shot_x[6]!==6 || dut.shot_y[6]-dut.shot_y[5]!==6)
+            $fatal(1,"Upgraded diagonal pellets must keep their forward direction");
         $display("PASS core movement, independent aim, hold-fire, collision, rush, ranged damage, upgrade draft, boss and restart");
         $finish;
     end

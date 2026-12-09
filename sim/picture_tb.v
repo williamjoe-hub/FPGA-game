@@ -4,6 +4,7 @@ module picture_tb;
     reg [8:0] x=0,y=0;
     reg [2:0] mode=0;
     reg second_stage=0;
+    reg shotgun_selected=0;
     reg [2:0] pose=0;
     reg boss_entering=0,boss_landing=0;
     reg [4:0] boss_drop=0;
@@ -13,7 +14,7 @@ module picture_tb;
     always #5 clk=~clk;
     riot_display display(
         .clk(clk),.screen_x(x),.screen_y(y),.visible(1'b1),.hs(1'b0),.vs(1'b0),
-        .mode(mode),.second_stage(second_stage),.facing(3'd4),
+        .mode(mode),.second_stage(second_stage),.shotgun_selected(shotgun_selected),.facing(3'd4),
         .player_x(player_x),.player_y(player_y),.player_pose(pose),
         .hearts(3'd4),.seconds_tens(4'd2),.seconds_ones(4'd7),
         .score_tens(4'd0),.score_ones(4'd8),.player_flash(1'b0),.muzzle(1'b1),
@@ -60,12 +61,14 @@ module picture_tb;
         check_pixel(208,122,12'h456);
         capture("../build/sim/title.ppm");
         second_stage=1;
+        shotgun_selected=1;
         check_pixel(208,122,12'hfa9);
         capture("../build/sim/lobby-hangar.ppm");
         mode=1;
         check_pixel(200,100,12'h324);
         capture("../build/sim/hangar.ppm");
         second_stage=0;
+        shotgun_selected=0;
         mode=1;
         pose=1;
         check_pixel(230,281,12'hfb6);

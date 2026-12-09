@@ -9,7 +9,7 @@ module ps2_keyboard #(
     output wire [3:0] aim,
     output reg [2:0] choice_press,
     output wire fire, escape,
-    output reg action_press
+    output reg action_press, weapon_press
 );
     // The board's USB host translates HID keys into PS/2 Set 2 scan codes.
     // Synchronize both inputs to the game clock and filter short clock glitches.
@@ -25,7 +25,7 @@ module ps2_keyboard #(
     reg [$clog2(INTERBIT_CYCLES+1)-1:0] receive_timeout;
     reg [$clog2(PREFIX_CYCLES+1)-1:0] prefix_timeout;
     reg extended_code, release_code;
-    reg [17:0] keys;
+    reg [18:0] keys;
     reg [4:0] key_index;
 
     // Keep aliases independent so releasing one does not release the other.
@@ -54,6 +54,7 @@ module ps2_keyboard #(
             9'h016: key_index = 15; // 1
             9'h01e: key_index = 16; // 2
             9'h026: key_index = 17; // 3
+            9'h00d: key_index = 18; // Tab
             default: key_index = 31;
         endcase
     end
@@ -62,6 +63,7 @@ module ps2_keyboard #(
         clock_sync <= {clock_sync[0],ps2_clk};
         data_sync <= {data_sync[0],ps2_data};
         action_press <= 0;
+        weapon_press <= 0;
         choice_press <= 0;
 
         if (reset) begin
@@ -119,7 +121,7 @@ module ps2_keyboard #(
                         prefix_timeout <= 0;
                         if (scan_code == 8'haa) begin
                             keys <= 0; // A newly attached keyboard completed its self-test.
-                        end else if (key_index <= 17) begin
+                        end else if (key_index <= 18) begin
                             keys[key_index] <= !release_code;
                             action_press <= !release_code && !keys[key_index] &&
                                             (key_index == 8 || key_index == 9);
@@ -128,6 +130,7 @@ module ps2_keyboard #(
                                     15: choice_press <= 3'b001;
                                     16: choice_press <= 3'b010;
                                     17: choice_press <= 3'b100;
+                                    18: weapon_press <= 1;
                                     default: choice_press <= 0;
                                 endcase
                         end
