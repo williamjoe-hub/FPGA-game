@@ -4,12 +4,14 @@ module riot_display (
     input wire [8:0] screen_x,screen_y,
     input wire visible, hs,vs,
     input wire [2:0] mode, facing,
+    input wire second_stage,
     input wire [9:0] player_x,player_y,
     input wire [2:0] player_pose,
     input wire [2:0] hearts,
     input wire [3:0] seconds_tens,seconds_ones,score_tens,score_ones,
     input wire player_flash,muzzle,boss_active,boss_warning,
-    input wire [4:0] boss_health,boss_drop,
+    input wire [5:0] boss_health,
+    input wire [4:0] boss_drop,
     input wire boss_entering,boss_landing,
     input wire [3:0] level,experience,experience_goal,
     input wire [4:0] mobs_active,mobs_fast,mobs_flash,
@@ -178,9 +180,6 @@ module riot_display (
             address={3'd0,player_pose,py[4:0],(facing==1 || facing[2] && facing[0]) ? ~px[4:0] : px[4:0]};
             use_sprite=1;
             white_sprite=player_flash;
-        end else if (mode==0 && in_rect(x,y,184,150,216,182)) begin
-            address={6'd0,(y[4:0]-5'd22),(x[4:0]-5'd24)};
-            use_sprite=1;
         end
     end
 
@@ -230,6 +229,12 @@ module riot_display (
     reg [8:0] ty;
     reg [127:0] message;
     reg [11:0] text_color;
+    wire lobby = mode==0;
+    wire [8:0] card_x = x<200 ? x-9'd40 : x-9'd208;
+    wire stage_card = lobby && y>=122 && y<210 && card_x<152;
+    wire stage_preview = stage_card && card_x>=8 && card_x<144 && y>=130 && y<175;
+    wire stage_selected = second_stage==(x>=200);
+    wire [11:0] stage_ink = x<200 ? 12'h8dc : 12'hfa9;
     wire upgrade = mode==4;
     wire [2:0] card_offer = y<147 ? offer_left : y<185 ? offer_center : offer_right;
     wire [8:0] card_top = y<147 ? 9'd110 : y<185 ? 9'd148 : 9'd186;
@@ -254,35 +259,53 @@ module riot_display (
         message=0;
         tx=0; ty=0; glyph_x=7; glyph_y=7;
         text_color=12'hde9;
-        if (mode==0 && in_rect(x,y,128,88,256,116)) begin
-            message="RIOT    ";
-            tx=x-128; ty=y-88;
+        if (lobby && in_rect(x,y,140,46,268,74)) begin
+            message="        RIOT    ";
+            tx=x-140; ty=y-46;
             glyph_x=tx[4:2]; glyph_y=ty[4:2];
             text_color=12'hfd8;
             character=message[({5'd0,~tx[7:5]}<<3)+:8];
+        end else if (lobby && in_rect(x,y,104,89,296,103)) begin
+            message="SELECT STAGE    ";
+            tx=x-104; ty=y-89;
+            glyph_x=tx[3:1]; glyph_y=ty[3:1];
+            text_color=12'h9ab;
+            character=message[({4'd0,~tx[7:4]}<<3)+:8];
+        end else if (stage_card && y>=184 && y<198 && card_x>=8 && card_x<152) begin
+            message=x<200 ? "1 STREET        " : "2 HANGAR        ";
+            tx=card_x-16; ty=y-184;
+            glyph_x=tx[3:1]; glyph_y=ty[3:1];
+            text_color=stage_selected ? stage_ink : 12'habc;
+            character=message[({4'd0,~tx[7:4]}<<3)+:8];
+        end else if (lobby && in_rect(x,y,120,232,280,246)) begin
+            message="ENTER PLAY      ";
+            tx=x-120; ty=y-232;
+            glyph_x=tx[3:1]; glyph_y=ty[3:1];
+            text_color=12'hde9;
+            character=message[({4'd0,~tx[7:4]}<<3)+:8];
         end else if ((mode==2 || mode==3) && in_rect(x,y,112,108,272,136)) begin
             message=mode==2 ? "CLEAR   " : " DOWN   ";
             tx=x-112; ty=y-108;
             glyph_x=tx[4:2]; glyph_y=ty[4:2];
             text_color=mode==2 ? 12'hbd9 : 12'hf98;
             character=message[({5'd0,~tx[7:5]}<<3)+:8];
-        end else if (mode!=1 && !upgrade && in_rect(x,y,82,221,338,235)) begin
+        end else if ((mode==2 || mode==3) && in_rect(x,y,82,221,338,235)) begin
             message="  PRESS START   ";
             tx=x-82; ty=y-221;
             glyph_x=tx[3:1]; glyph_y=ty[3:1];
             character=message[({4'd0,~tx[7:4]}<<3)+:8];
-        end else if (in_rect(x,y,186,10,218,24)) begin
+        end else if (!lobby && in_rect(x,y,186,10,218,24)) begin
             character=x<202 ? ("0"+seconds_tens) : ("0"+seconds_ones);
             tx=x-186; ty=y-10;
             glyph_x=tx[3:1]; glyph_y=ty[3:1];
             text_color=12'hfec;
-        end else if (in_rect(x,y,352,10,384,24)) begin
+        end else if (!lobby && in_rect(x,y,352,10,384,24)) begin
             character=x<368 ? ("0"+score_tens) : ("0"+score_ones);
             glyph_x=x[3:1];
             ty=y-10;
             glyph_y=ty[3:1];
             text_color=12'hfd8;
-        end else if (in_rect(x,y,272,10,320,24)) begin
+        end else if (!lobby && in_rect(x,y,272,10,320,24)) begin
             glyph_x=x[3:1];
             ty=y-10;
             glyph_y=ty[3:1];
@@ -317,6 +340,11 @@ module riot_display (
 
     reg [11:0] backdrop, overlay;
     reg paint_overlay;
+    // Five pixels per point, with a centered 180-pixel bar at full health.
+    localparam [8:0] BOSS_BAR_LEFT=110, BOSS_BAR_RIGHT=290;
+    reg [8:0] boss_bar_fill;
+    always @(posedge clk)
+        boss_bar_fill <= BOSS_BAR_LEFT + ({3'd0,boss_health} << 2) + {3'd0,boss_health};
     wire vertical_road = wx>=248 && wx<392;
     wire cross_road = wy>=168 && wy<280;
     wire on_road = vertical_road || cross_road;
@@ -324,6 +352,30 @@ module riot_display (
                    (wy>=222 && wy<226 && !vertical_road && wx[4:0]<12);
     wire pavement_line=wx==247 || wx==392 || wy==167 || wy==280;
     wire map_wall=wx<5 || wx>=FIELD_W-5 || wy<5 || wy>=FIELD_H-5;
+    wire hangar_runway=wx>=268 && wx<372;
+    wire hangar_aisle=(wy>=97 && wy<141) || (wy>=307 && wy<351);
+    wire hangar_stripe=(wx==267 || wx==372) && wy[4:0]<16;
+    wire hangar_lamp=(wx==278 || wx==361) && wy[4:0]<5;
+    wire hangar_tile=wx[5:0]==0 || wy[5:0]==0;
+    wire hangar_bay=wx[5:0]>=8 && wx[5:0]<48 && wy[5:0]>=9 && wy[5:0]<44;
+    reg [11:0] arena_color;
+    always @* begin
+        if (second_stage) begin
+            arena_color=hangar_runway ? 12'h314 : hangar_aisle ? 12'h425 : 12'h213;
+            if (hangar_tile) arena_color=12'h324;
+            if (hangar_bay && !hangar_runway && !hangar_aisle) arena_color=12'h435;
+            if (hangar_stripe) arena_color=12'h964;
+            if (hangar_lamp) arena_color=12'hfc9;
+            if (map_wall) arena_color=12'h956;
+        end else begin
+            arena_color=on_road ? 12'h234 : 12'h345;
+            if (wx[4:0]==0 || wy[4:0]==0) arena_color=on_road ? 12'h233 : 12'h344;
+            if (pavement_line && !(vertical_road && cross_road)) arena_color=12'h456;
+            if (on_lane) arena_color=12'h575;
+            if (!on_road && wx[5:0]<8 && wy[5:0]<12) arena_color=12'h465;
+            if (map_wall) arena_color=12'h687;
+        end
+    end
     wire [8:0] hdist = x-9'd16;
     wire [2:0] heart_slot = hdist[6:4];
     wire [3:0] heart_x = hdist[3:0];
@@ -347,15 +399,8 @@ module riot_display (
         backdrop=12'h123;
         overlay=0;
         paint_overlay=0;
-        if (arena) begin
-            backdrop=on_road ? 12'h234 : 12'h345;
-            if (wx[4:0]==0 || wy[4:0]==0) backdrop=on_road?12'h233:12'h344;
-            if (pavement_line && !(vertical_road && cross_road)) backdrop=12'h456;
-            if (on_lane) backdrop=12'h575;
-            if (!on_road && wx[5:0]<8 && wy[5:0]<12) backdrop=12'h465;
-            if (map_wall) backdrop=12'h687;
-        end
-        if (mode!=1 && !upgrade && in_rect(x,y,62,76,338,245)) begin
+        if (arena) backdrop=arena_color;
+        if ((mode==2 || mode==3) && in_rect(x,y,62,76,338,245)) begin
             backdrop=12'h134;
             if (x==62 || x==337 || y==76 || y==244) backdrop=12'h687;
             else if (y==81 || y==239) backdrop=12'h356;
@@ -377,9 +422,9 @@ module riot_display (
             if (x==62 || x==337 || y==64 || y==237) backdrop=12'h698;
             else if (card) backdrop=x==88 ? card_ink : 12'h245;
         end
-        if (boss_active && x>=104 && x<296 && y>=37 && y<41) begin
+        if (boss_active && x>=BOSS_BAR_LEFT && x<BOSS_BAR_RIGHT && y>=37 && y<41) begin
             backdrop=12'h555;
-            if (x < 9'd104 + {1'b0,boss_health,3'd0}) backdrop=boss_warning ? 12'hfd7 : 12'hc76;
+            if (x < boss_bar_fill) backdrop=boss_warning ? 12'hfd7 : 12'hc76;
         end
         if (mode==1 && arena) begin
             if (boss_impact_pixel) backdrop=12'hba6;
@@ -404,6 +449,28 @@ module riot_display (
                 if (|(radar_hostile & mobs_ranged)) overlay=12'hd9f;
                 if (radar_hostile[BOSS_SLOT]) overlay=12'hf74;
                 if (radar_pixel[PLAYER_RADAR_SLOT]) overlay=12'h8fc;
+            end
+        end
+        if (lobby) begin
+            backdrop=(x[4:0]==0 || y[4:0]==0) ? 12'h234 : 12'h123;
+            if (y==110 || y==219) backdrop=12'h345;
+            if (stage_card) begin
+                backdrop=stage_selected ? 12'h345 : 12'h234;
+                if (card_x==0 || card_x==151 || y==122 || y==209)
+                    backdrop=stage_selected ? stage_ink : 12'h456;
+            end
+            if (stage_preview) begin
+                if (x<200) begin
+                    backdrop=12'h456;
+                    if ((card_x>=57 && card_x<93) || (y>=145 && y<160)) backdrop=12'h234;
+                    if ((card_x==74 && y[2:0]<4) || (y==152 && card_x[3:0]<8)) backdrop=12'h789;
+                end else begin
+                    backdrop=12'h324;
+                    if (card_x>=53 && card_x<99) backdrop=12'h536;
+                    if ((card_x==57 || card_x==94) && y[2:0]<4) backdrop=12'hfb7;
+                    if ((card_x<42 || card_x>=111) && card_x[4:0]<20 && y[3:0]<9)
+                        backdrop=12'h657;
+                end
             end
         end
     end

@@ -4,6 +4,7 @@ module riot_core #(
 )(
     input wire clk,
     input wire reset,
+    input wire return_to_lobby,
     input wire frame_tick,
     input wire [3:0] buttons,    // up, down, left, right
     input wire [3:0] aim,
@@ -11,6 +12,7 @@ module riot_core #(
     input wire fire,
     input wire spread,
     output reg [2:0] mode,
+    output reg second_stage,
     output reg [9:0] player_x, player_y,
     output wire [2:0] player_pose,
     output reg [2:0] facing,
@@ -19,9 +21,10 @@ module riot_core #(
     output reg [3:0] score_tens, score_ones,
     output wire player_flash,
     output wire muzzle,
+    output reg shot_sound, hit_sound, hurt_sound,
     output reg boss_active,
     output wire boss_warning,
-    output wire [4:0] boss_health,
+    output wire [5:0] boss_health,
     output wire boss_entering, boss_landing,
     output wire [4:0] boss_drop,
     output reg [4:0] mobs_active,
@@ -64,7 +67,8 @@ module riot_core #(
     localparam integer BOSS_PERIOD = TICKS_PER_SECOND*3;
     localparam integer WARNING_TICKS = TICKS_PER_SECOND*2/3;
     localparam integer BOSS_SLOT = 4;
-    localparam [4:0] BOSS_MAX_HP = 24;
+    localparam [5:0] BOSS_MAX_HP = 36;
+    localparam integer HANGAR_BOSS_PERIOD = TICKS_PER_SECOND*5/2;
     localparam integer BOSS_INTRO_TICKS = TICKS_PER_SECOND*4/9;
     localparam integer BOSS_LANDING_TICKS = TICKS_PER_SECOND/9;
     localparam [3:0] FIRST_LEVEL_GOAL = 3;
@@ -101,7 +105,7 @@ module riot_core #(
     reg spawn_on_side, spawn_to_right, spawn_to_bottom, spawn_offset_positive;
     reg [9:0] spawn_offset;
     reg [9:0] enemy_x [0:BOSS_SLOT], enemy_y [0:BOSS_SLOT];
-    reg [4:0] enemy_hp [0:BOSS_SLOT];
+    reg [5:0] enemy_hp [0:BOSS_SLOT];
     reg [2:0] enemy_light [0:BOSS_SLOT];
     reg [9:0] shot_x [0:11], shot_y [0:11];
     reg [2:0] shot_dir [0:11], shot_damage [0:11];
@@ -123,7 +127,7 @@ module riot_core #(
 
     assign player_flash = grace != 0 && grace[2];
     assign muzzle = flash_time != 0;
-    assign boss_health = boss_active ? enemy_hp[BOSS_SLOT] : 5'd0;
+    assign boss_health = boss_active ? enemy_hp[BOSS_SLOT] : 6'd0;
     assign boss_entering = boss_active && boss_intro_ticks!=0;
     assign boss_landing = boss_entering && boss_intro_ticks<=BOSS_LANDING_TICKS;
     assign boss_drop = boss_entering && !boss_landing ? boss_intro_ticks-BOSS_LANDING_TICKS : 5'd0;
@@ -256,7 +260,25 @@ module riot_core #(
     wire ranged_in_position = mobs_ranged[mob_slot] && delta_x<128 && delta_y<128;
     wire moving_mob = !(active_boss && (boss_warning || boss_entering)) &&
                       !ranged_in_position && !mobs_warning[mob_slot];
-    wire boss_due = !boss_active && seconds_tens==3 && seconds_ones==0;
+    wire boss_due = !boss_active && seconds_tens==3 && seconds_ones==(second_stage ? 4'd5 : 4'd0);
+    wire [7:0] stage_boss_period = second_stage ? HANGAR_BOSS_PERIOD : BOSS_PERIOD;
+    wire [7:0] stage_spawn_pause = second_stage ? TICKS_PER_SECOND/2 : SPAWN_PAUSE;
+    function [2:0] fan_direction;
+        input [2:0] dir;
+        input clockwise;
+        begin
+            case (dir)
+                0: fan_direction = clockwise ? 3'd4 : 3'd6;
+                1: fan_direction = clockwise ? 3'd7 : 3'd5;
+                2: fan_direction = clockwise ? 3'd5 : 3'd4;
+                3: fan_direction = clockwise ? 3'd6 : 3'd7;
+                4: fan_direction = clockwise ? 3'd2 : 3'd0;
+                5: fan_direction = clockwise ? 3'd1 : 3'd2;
+                6: fan_direction = clockwise ? 3'd0 : 3'd3;
+                7: fan_direction = clockwise ? 3'd3 : 3'd1;
+            endcase
+        end
+    endfunction
     wire spawn_fast = spawn_kind[2:1]==2'b00;
     wire spawn_ranged = spawn_kind[2] && spawn_kind[1:0]!=0;
     wire [9:0] spawn_side_x = advance(player_x,MIN_X,MAX_X,168,spawn_to_right,!spawn_to_right);
@@ -336,6 +358,7 @@ module riot_core #(
         begin
             if (hearts != 0 && grace == 0) begin
                 hearts <= hearts - 1'b1;
+                hurt_sound <= 1;
                 grace <= HIT_GRACE;
                 if (hearts == 1) mode <= LOST;
             end
@@ -343,12 +366,23 @@ module riot_core #(
     endtask
 
     always @(posedge clk) begin
-        if (reset) begin
+        if (reset) second_stage <= 0;
+        else if (mode==TITLE && frame_tick && !return_to_lobby) begin
+            if (choice[0] || (buttons[1] && !buttons[0])) second_stage <= 0;
+            else if (choice[1] || (buttons[0] && !buttons[1])) second_stage <= 1;
+        end
+    end
+
+    always @(posedge clk) begin
+        shot_sound <= 0;
+        hit_sound <= 0;
+        hurt_sound <= 0;
+        if (reset || return_to_lobby) begin
             mode <= TITLE;
             step <= WAIT_FRAME;
             slot <= 0;
             rng <= 16'hA721;
-            fire_previous <= 0;
+            fire_previous <= return_to_lobby && fire;
             fire_now <= 0;
             spread_now <= 0;
             held <= 0; aim_held <= 0;
@@ -432,7 +466,7 @@ module riot_core #(
                             spawn_wait <= 0;
                             opening_spawns <= 2;
                             spawn_preview <= 0;
-                            boss_wait <= BOSS_PERIOD;
+                            boss_wait <= stage_boss_period;
                             boss_intro_ticks <= 0;
                             grace <= 0; shot_wait <= 0; flash_time <= 0;
                             next_group <= 0;
@@ -577,14 +611,15 @@ module riot_core #(
                             spawn_to_bottom <= player_y < 224;
                             spawn_offset_positive <= rng[1];
                             spawn_offset <= {4'd0,rng[7:2]};
-                            spawn_kind <= opening_spawns==2 ? 3'd2 :
-                                          opening_spawns==1 ? 3'd0 : rng[10:8];
+                            spawn_kind <= opening_spawns==2 ? (second_stage ? 3'd5 : 3'd2) :
+                                          opening_spawns==1 ? 3'd0 :
+                                          second_stage && rng[11] ? 3'd5 : rng[10:8];
                             step <= SPAWN_PLAN;
                         end
                     end else if (spawn_wait!=0 || slot==LAST_NORMAL_SLOT) begin
                         if (spawn_wait==0 && spawn_preview) begin
                             spawn_preview <= 0;
-                            spawn_wait <= SPAWN_PAUSE;
+                            spawn_wait <= stage_spawn_pause;
                         end
                         slot <= 0;
                         step <= SHOTS;
@@ -626,7 +661,7 @@ module riot_core #(
                                 enemy_hp[BOSS_SLOT] <= BOSS_MAX_HP;
                                 boss_active <= 1;
                                 boss_intro_ticks <= BOSS_INTRO_TICKS;
-                                boss_wait <= BOSS_PERIOD;
+                                boss_wait <= stage_boss_period;
                             end else begin
                                 enemy_hp[mob_slot] <= spawn_fast ? 4'd3 : spawn_ranged ? 4'd4 : 4'd5;
                                 enemy_cooldown[mob_slot] <= RANGED_PERIOD - {3'd0,rng[15:11]};
@@ -634,7 +669,8 @@ module riot_core #(
                                 mobs_fast[mob_slot] <= spawn_fast;
                                 mobs_ranged[mob_slot] <= spawn_ranged;
                                 if (opening_spawns!=0) opening_spawns <= opening_spawns-1'b1;
-                                spawn_wait <= opening_spawns==2 ? OPENING_PAUSE : SPAWN_PAUSE + {4'd0,rng[7:4]};
+                                spawn_wait <= opening_spawns==2 ? OPENING_PAUSE :
+                                              stage_spawn_pause + {4'd0,rng[7:4]};
                             end
                         end else spawn_wait <= 12;
                         if (mob_slot!=BOSS_SLOT) spawn_preview <= 0;
@@ -660,6 +696,7 @@ module riot_core #(
                         if (target_hit) begin
                             shots_active[slot] <= 0;
                             enemy_light[target_slot] <= 5;
+                            hit_sound <= 1;
                             if (enemy_hp[target_slot] <= shot_damage[slot]) begin
                                 mobs_active[target_slot] <= 0;
                                 enemy_hp[target_slot] <= 0;
@@ -703,6 +740,7 @@ module riot_core #(
                             shot_wait <= spread_now ? 5'd19-{haste,1'b0} : 5'd9-{2'b0,haste};
                             next_group <= next_group + 1'b1;
                             flash_time <= 3;
+                            shot_sound <= 1;
                             step <= BOLTS;
                         end else launch_index <= launch_index + 1'b1;
                 end
@@ -736,10 +774,10 @@ module riot_core #(
                                                  boss_axes[2] && k==0 || boss_axes[3] && k==2);
                             bolt_y[k] <= advance(boss_aim_y,0,FIELD_Y,15,boss_axes[0] && k==2 || boss_axes[1] && k==0,
                                                  boss_axes[0] && k==0 || boss_axes[1] && k==2);
-                            bolt_dir[k] <= boss_aim;
+                            bolt_dir[k] <= second_stage && k!=1 ? fan_direction(boss_aim,k==2) : boss_aim;
                         end
                         bolts_active[2:0] <= 3'b111;
-                        boss_wait <= BOSS_PERIOD;
+                        boss_wait <= stage_boss_period;
                         enemy_strike[BOSS_SLOT] <= CAST_POSE;
                     end
                     slot <= 0;

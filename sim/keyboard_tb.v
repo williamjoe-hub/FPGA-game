@@ -6,7 +6,7 @@ module keyboard_tb;
     nexys_riot dut (
         .CLK100MHZ(clk),.CPU_RESETN(reset_n),.PS2_CLK(ps2_clk),.PS2_DATA(ps2_data),
         .BTNU(1'b0),.BTND(1'b0),.BTNL(board_left),.BTNR(1'b0),
-        .BTNC(board_fire),.SW(1'b0)
+        .BTNC(board_fire),.SW(2'b00)
     );
     defparam dut.keyboard.INTERBIT_CYCLES = 350;
     defparam dut.keyboard.PREFIX_CYCLES = 3000;
@@ -139,6 +139,15 @@ module keyboard_tb;
         next_frame();
         if (dut.mode!==1 || dut.game.haste!==1 || dut.level!==2)
             $fatal(1,"Short number key did not select the upgrade");
+        board_fire=0;
+        send_byte(8'h76,0); release_key(8'h76,0);
+        repeat (5) next_frame();
+        send_byte(8'h1e,0); release_key(8'h1e,0);
+        next_frame();
+        if (dut.mode!==0 || !dut.second_stage) $fatal(1,"Short number key did not select the Hangar");
+        board_left=1;
+        repeat (5) next_frame();
+        if (dut.second_stage) $fatal(1,"Board left did not select the Street");
         $display("PASS PS/2 keyboard integration, aliases, multi-key movement, make/break, hold fire, restart, timeout recovery, and board controls");
         $finish;
     end

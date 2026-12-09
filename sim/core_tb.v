@@ -1,16 +1,18 @@
 `timescale 1ns/1ps
 module core_tb;
-    reg clk=0, reset=1, frame_tick=0, fire=0, spread=0;
+    reg clk=0, reset=1, return_to_lobby=0, frame_tick=0, fire=0, spread=0;
     reg [3:0] buttons=0, aim=0;
     reg [2:0] choice=0;
     wire [2:0] mode,facing;
+    wire second_stage;
     wire [9:0] player_x,player_y,spawn_x,spawn_y;
     wire [2:0] player_pose;
     wire [14:0] mobs_pose;
     wire spawn_preview;
     wire [2:0] hearts;
     wire [3:0] seconds_tens,seconds_ones,score_tens,score_ones;
-    wire [4:0] boss_health,boss_drop;
+    wire [5:0] boss_health;
+    wire [4:0] boss_drop;
     wire [4:0] mobs_active,mobs_warning;
     wire [3:0] level;
     wire [11:0] shots_active;
@@ -18,7 +20,8 @@ module core_tb;
     wire boss_active,boss_warning,boss_entering,boss_landing;
     always #5 clk=~clk;
     riot_core #(.TICKS_PER_SECOND(24)) dut(
-        .clk(clk),.reset(reset),.frame_tick(frame_tick),.buttons(buttons),.aim(aim),.choice(choice),
+        .clk(clk),.reset(reset),.return_to_lobby(return_to_lobby),.frame_tick(frame_tick),
+        .buttons(buttons),.aim(aim),.choice(choice),.second_stage(second_stage),
         .fire(fire),.spread(spread),.mode(mode),.player_x(player_x),.player_y(player_y),
         .facing(facing),.hearts(hearts),.seconds_tens(seconds_tens),
         .seconds_ones(seconds_ones),.score_tens(score_tens),.score_ones(score_ones),
@@ -184,7 +187,7 @@ module core_tb;
         dut.spawn_preview=1; dut.spawn_x=480; dut.spawn_y=224; dut.spawn_wait=6;
         dut.spawn_kind=5;
         step_frame();
-        if (!boss_active || boss_health!==24 || !boss_entering || boss_drop==0 || mobs_active!==5'b11111)
+        if (!boss_active || boss_health!==36 || !boss_entering || boss_drop==0 || mobs_active!==5'b11111)
             $fatal(1,"Boss did not enter alongside all four ordinary enemies");
         if (dut.enemy_x[4]!==152 || dut.enemy_y[4]!==416 || dut.enemy_hp[0]!==5 || dut.enemy_hp[1]!==2 ||
             dut.enemy_hp[2]!==3 || dut.enemy_hp[3]!==4 || dut.mobs_fast!==5'b00100 || dut.mobs_ranged!==5'b01000)
@@ -229,6 +232,25 @@ module core_tb;
         dut.hearts=1; dut.mobs_active=1; dut.enemy_x[0]=player_x; dut.enemy_y[0]=player_y;
         step_frame();
         if (mode!==3 || hearts!==0) $fatal(1,"Last heart did not end the game");
+        @(negedge clk); return_to_lobby=1;
+        @(negedge clk); return_to_lobby=0;
+        choice=3'b010; step_frame(); choice=0;
+        if (mode!==0 || second_stage!==1) $fatal(1,"Stage select must stay in the lobby");
+        fire=1; step_frame(); fire=0;
+        if (mode!==1 || !second_stage || hearts!==5 || level!==1) $fatal(1,"Hangar start");
+        repeat(9) step_frame();
+        if (mobs_active!==5'b00001 || dut.mobs_ranged[0]!==1)
+            $fatal(1,"Hangar should open with a ranged enemy");
+        dut.seconds_tens=3; dut.seconds_ones=5;
+        step_frame();
+        if (boss_health!==36 || !boss_entering) $fatal(1,"Hangar Boss entry");
+        dut.boss_intro_ticks=0; dut.boss_wait=0; dut.boss_aim=0;
+        step_frame();
+        if (bolts_active[2:0]!==3'b111 || dut.bolt_dir[0]!==6 || dut.bolt_dir[1]!==0 ||
+            dut.bolt_dir[2]!==4) $fatal(1,"Hangar Boss fan shot");
+        @(negedge clk); return_to_lobby=1;
+        @(negedge clk); return_to_lobby=0;
+        if (mode!==0 || !second_stage) $fatal(1,"Lobby return should remember the selection");
         $display("PASS core movement, independent aim, hold-fire, collision, rush, ranged damage, upgrade draft, boss and restart");
         $finish;
     end
