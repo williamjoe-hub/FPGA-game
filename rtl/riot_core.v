@@ -10,6 +10,7 @@ module riot_core #(
     input wire [3:0] aim,
     input wire [2:0] choice,
     input wire fire,
+    input wire confirm_press, pause_press,
     input wire spread,
     input wire weapon_select,
     output reg [2:0] mode,
@@ -47,7 +48,7 @@ module riot_core #(
     output reg [3:0] level,
     output reg [3:0] experience, experience_goal
 );
-    localparam TITLE = 0, PLAY = 1, CLEAR = 2, LOST = 3, UPGRADE = 4;
+    localparam TITLE = 0, PLAY = 1, CLEAR = 2, LOST = 3, UPGRADE = 4, PAUSED = 5;
     localparam WAIT_FRAME = 0, MOVE = 1, MOBS = 2, SPAWN = 3, SHOTS = 4,
                FIRE_PLAYER = 5, BOLTS = 6, FIRE_BOSS = 7, CONTACT = 8,
                SHOT_ADVANCE = 9, SHOT_COMPARE = 10, SHOT_APPLY = 11,
@@ -57,7 +58,8 @@ module riot_core #(
                SPAWN_CHECK = 22, ENEMY_FIRE = 23, FINISH_FRAME = 24,
                PLAYER_TEST = 25, MOB_TEST = 26, SPAWN_TEST = 27,
                SHOT_DELTA = 28, MOB_PLAN = 29, CONTACT_DELTA = 30, BOLT_TEST = 31,
-               SPAWN_PLAN = 32, SHOT_VELOCITY = 33;
+               SPAWN_PLAN = 32, SHOT_VELOCITY = 33,
+               PLAYER_CHECK = 34, MOB_CHECK = 35, SPAWN_COMPARE = 36;
     localparam RIGHT = 0, LEFT = 1, DOWN = 2, UP = 3;
     localparam [9:0] MIN_X=16, MAX_X=623, MIN_Y=16, MAX_Y=431;
     localparam [9:0] FIELD_X=639, FIELD_Y=447;
@@ -81,18 +83,27 @@ module riot_core #(
     localparam integer SPAWN_WARNING = TICKS_PER_SECOND*3/4;
     localparam integer SPAWN_PAUSE = TICKS_PER_SECOND*3/4;
     localparam integer CAST_POSE = TICKS_PER_SECOND/6;
-    reg [5:0] step;
+    // Give each update state a local enable instead of decoding a shared
+    // binary state bus at all entity and collision registers.
+    (* fsm_encoding = "one-hot" *) reg [5:0] step;
     reg [3:0] slot;
     reg [7:0] tick_count;
     reg [7:0] spawn_wait, boss_wait, grace;
     reg [5:0] boss_intro_ticks;
+    reg boss_phase_two;
     reg [1:0] opening_spawns;
     reg [4:0] motion_phase;
-    reg [2:0] player_walk_hold;
+    reg player_walking;
+    reg [4:0] walk_phase;
+    // Carry the subpixel part separately for each direction. Mirrored taps
+    // then cancel exactly, regardless of the current enemy animation frame.
+    reg [3:0] fraction_r, fraction_l, fraction_d, fraction_u;
+    reg [1:0] travel_x, travel_y;
     reg [2:0] enemy_walk_hold [0:BOSS_SLOT];
     reg [3:0] enemy_strike [0:BOSS_SLOT];
     reg [4:0] shot_wait;
-    reg [1:0] next_group;
+    reg [3:0] next_round;
+    reg alternating;
     reg [2:0] launch_index;
     reg [15:0] rng;
     reg [2:0] flash_time;
@@ -135,7 +146,7 @@ module riot_core #(
     assign boss_landing = boss_entering && boss_intro_ticks<=BOSS_LANDING_TICKS;
     assign boss_drop = boss_entering && !boss_landing ? boss_intro_ticks-BOSS_LANDING_TICKS : 5'd0;
     assign boss_warning = boss_active && !boss_entering && boss_wait <= WARNING_TICKS;
-    assign player_pose = player_walk_hold!=0 ? {1'b0,motion_phase[4:3]}+3'd1 : 3'd0;
+    assign player_pose = player_walking ? {1'b0,walk_phase[4:3]}+3'd1 : 3'd0;
     genvar n;
     generate
         for (n=0; n<=BOSS_SLOT; n=n+1) begin: gen_mobs
@@ -222,11 +233,17 @@ module riot_core #(
     wire move_down = held[2] && !held[3], move_up = held[3] && !held[2];
     wire aim_right = aim_held[0] && !aim_held[1], aim_left = aim_held[1] && !aim_held[0];
     wire aim_down = aim_held[2] && !aim_held[3], aim_up = aim_held[3] && !aim_held[2];
-    wire diagonal = (move_right || move_left) && (move_up || move_down);
-    wire extra_player_step = diagonal ?
-        (quick==1 && motion_phase[1:0]==0) || (quick==2 && !motion_phase[0]) :
-        !motion_phase[0] || (quick!=0 && (quick==2 || !motion_phase[1]));
-    wire [9:0] player_speed = extra_player_step ? 10'd2 : 10'd1;
+    wire walking_x = (move_right && player_x!=MAX_X) || (move_left && player_x!=MIN_X);
+    wire walking_y = (move_down && player_y!=MAX_Y) || (move_up && player_y!=MIN_Y);
+    // Speeds in sixteenths of a pixel: 24/27/30 straight, 17/19/21 per
+    // diagonal axis. At a map edge the free axis gets full straight speed.
+    wire [3:0] fraction = walking_x && walking_y ?
+        (quick==0 ? 4'd1 : quick==1 ? 4'd3 : 4'd5) :
+        (quick==0 ? 4'd8 : quick==1 ? 4'd11 : 4'd14);
+    wire [4:0] sum_x = {1'b0,move_left ? fraction_l : fraction_r} + fraction;
+    wire [4:0] sum_y = {1'b0,move_up ? fraction_u : fraction_d} + fraction;
+    wire step_x = travel_x!=0 && slide_axis!=2;
+    wire step_y = travel_y!=0 && slide_axis!=1;
     wire active_boss = boss_active && mob_slot==BOSS_SLOT;
     wire dashing = mobs_fast[mob_slot] && enemy_cooldown[mob_slot] <= DASH_TICKS;
     wire [2:0] dash_direction = enemy_aim[mob_slot];
@@ -243,8 +260,17 @@ module riot_core #(
     wire [3:0] projectile_axes = direction_axes(work_dir);
     wire [3:0] boss_axes = direction_axes(boss_aim);
     wire [2:0] bolt_origin = mob_slot + 3'd3;
-    wire [3:0] group_base = {2'd0,next_group} + {1'b0,next_group,1'b0};
-    wire [3:0] firing_slot = shotgun_selected ? {1'b0,launch_index} : group_base + launch_index;
+    // Contiguous ring for both single and triple shots. Reserving a group
+    // of three for single fire used to overwrite every fourth live round.
+    wire [3:0] firing_slot = shotgun_selected ? {1'b0,launch_index} : next_round;
+    wire center_lane = shotgun_selected ? launch_index==2 : launch_index==1;
+    // Damage I boosts alternate single shots, starting immediately.
+    // Damage II boosts every shot. Only the middle lane gets the extra
+    // damage on a multi-shot volley, so the two buffs do not multiply.
+    wire [2:0] single_damage = power==1 ? 3'd1 :
+                                (power==3 || alternating) ? 3'd2 : 3'd1;
+    wire [2:0] launch_damage = shotgun_selected || spread_now ?
+                                (center_lane ? power : 3'd1) : single_damage;
     wire [2:0] last_pellet = triple || spread_now ? 3'd6 : 3'd4;
     wire [9:0] bolt_speed = work_dir[2] && motion_phase[0] ? 10'd1 : 10'd2;
     wire [9:0] player_shot_x = advance(player_x,0,FIELD_X,13,facing_axes[0],facing_axes[1]);
@@ -292,10 +318,24 @@ module riot_core #(
     wire [9:0] bolt_next_x = advance(work_x,0,FIELD_X,bolt_speed,projectile_axes[0],projectile_axes[1]);
     wire [9:0] bolt_next_y = advance(work_y,0,FIELD_Y,bolt_speed,projectile_axes[2],projectile_axes[3]);
     wire [2:0] accepted_offer = choice[0] ? offer_left : choice[1] ? offer_center : offer_right;
+    // Up to six picks. A completed category yields its slot to an
+    // unowned perk, never a duplicate or a stat that has already capped.
+    wire max_primary = power==3 && long_range;
+    wire max_speed = haste==3 && quick==2;
+    wire [2:0] speed_card = quick<2 && (haste==3 || rng[1]) ? 3 : 1;
+    // With the spread switch on, skip its card where another distinct
+    // upgrade is available. Always leave two choices on the last draft.
+    wire side_perk = !triple && (!spread_now || quick==2 || haste==3);
+    wire [2:0] first_card = max_speed ? 0 :
+        !max_primary ? (!long_range && (power==3 || !rng[0]) ? 5 : 0) :
+        side_perk ? 2 : speed_card==1 ? 3 : 1;
     wire ranged_in_position = mobs_ranged[mob_slot] && delta_x<128 && delta_y<128;
     wire moving_mob = !(active_boss && (boss_warning || boss_entering)) &&
                       !ranged_in_position && !mobs_warning[mob_slot];
     wire boss_due = !boss_active && seconds_tens==3 && seconds_ones==(second_stage ? 4'd5 : 4'd0);
+    // Both stages reuse the same three bolts. At half health, swap
+    // the two patterns and shorten the interval to two seconds.
+    wire boss_fan = second_stage ^ boss_phase_two;
     wire [7:0] stage_boss_period = second_stage ? HANGAR_BOSS_PERIOD : BOSS_PERIOD;
     wire [7:0] stage_spawn_pause = second_stage ? TICKS_PER_SECOND/2 : SPAWN_PAUSE;
     function [2:0] fan_direction;
@@ -339,9 +379,9 @@ module riot_core #(
             object_delta_y[i] <= next_y-enemy_y[i];
         end
     end
-    wire player_candidate = step==PLAYER_COMMIT;
-    wire boss_candidate = (step==MOB_COMMIT && active_boss) ||
-                          (step==SPAWN_CHECK && mob_slot==BOSS_SLOT);
+    wire player_candidate = step==PLAYER_CHECK;
+    wire boss_candidate = (step==MOB_CHECK && active_boss) ||
+                          (step==SPAWN_COMPARE && mob_slot==BOSS_SLOT);
     wire check_player = !player_candidate;
     wire [4:0] blocked_by_enemy;
     generate for(n=0;n<=BOSS_SLOT;n=n+1) begin: separation
@@ -357,7 +397,14 @@ module riot_core #(
     wire blocked_by_player = boss_candidate ?
         within_reach(player_delta_x,25) && within_reach(player_delta_y,27) :
         within_reach(player_delta_x,19) && within_reach(player_delta_y,21);
-    wire blocked = |blocked_by_enemy || (check_player && blocked_by_player);
+    // Use a separate cycle for the collision reduction. These results are
+    // consumed only at the following commit, still inside vertical blanking.
+    reg blocked, can_move, can_slide;
+    always @(posedge clk) begin
+        blocked <= |blocked_by_enemy || (check_player && blocked_by_player);
+        can_move <= mobs_active[mob_slot] && moving_mob;
+        can_slide <= !dashing && (|chase_axes[1:0]) && (|chase_axes[3:2]);
+    end
     wire contact_hit = active_boss ?
         within_reach(contact_delta_x,27) && within_reach(contact_delta_y,29) :
         within_reach(contact_delta_x,21) && within_reach(contact_delta_y,23);
@@ -400,14 +447,25 @@ module riot_core #(
         end
     endtask
 
+    // Track horizontal edges even in battle, so moving through Esc cannot
+    // change the saved stage. Remember the last lobby tap until frame_tick.
+    reg [1:0] horizontal_previous, horizontal_pending;
+    wire [1:0] horizontal_press = buttons[1:0] & ~horizontal_previous;
+    wire [1:0] stage_press = (|horizontal_press) ? horizontal_press : horizontal_pending;
     always @(posedge clk) begin
+        horizontal_previous <= reset ? 2'b00 : buttons[1:0];
+        if (reset || return_to_lobby || mode!=TITLE || frame_tick)
+            horizontal_pending <= 0;
+        else if (|horizontal_press) horizontal_pending <= horizontal_press;
         if (reset) begin
             second_stage <= 0;
             shotgun_selected <= 0;
         end
         else if (mode==TITLE && frame_tick && !return_to_lobby) begin
-            if (choice[0] || (buttons[1] && !buttons[0])) second_stage <= 0;
-            else if (choice[1] || (buttons[0] && !buttons[1])) second_stage <= 1;
+            if (choice[0]) second_stage <= 0;
+            else if (choice[1]) second_stage <= 1;
+            else if (stage_press==2'b10) second_stage <= 0;
+            else if (stage_press==2'b01) second_stage <= 1;
             if (weapon_select) shotgun_selected <= ~shotgun_selected;
         end
     end
@@ -439,17 +497,20 @@ module riot_core #(
             score_ones <= 0;
             tick_count <= 0;
             motion_phase <= 0;
-            player_walk_hold <= 0;
+            player_walking <= 0; walk_phase <= 0;
+            fraction_r <= 0; fraction_l <= 0; fraction_d <= 0; fraction_u <= 0;
+            travel_x <= 0; travel_y <= 0;
             spawn_wait <= 0;
             opening_spawns <= 0;
             spawn_preview <= 0;
             spawn_x <= 0; spawn_y <= 0;
             boss_wait <= 0;
+            boss_phase_two <= 0;
             boss_intro_ticks <= 0;
             grace <= 0;
             shot_wait <= 0;
             flash_time <= 0;
-            next_group <= 0;
+            next_round <= 0; alternating <= 0;
             launch_index <= 0;
             boss_active <= 0;
             boss_aim <= 0;
@@ -474,14 +535,20 @@ module riot_core #(
                 bolt_x[k] <= 0; bolt_y[k] <= 0; bolt_dir[k] <= 0;
             end
         end else begin
-            rng <= {rng[14:0],rng[15]^rng[13]^rng[12]^rng[10]};
+            if (mode!=PAUSED) rng <= {rng[14:0],rng[15]^rng[13]^rng[12]^rng[10]};
             case (step)
                 WAIT_FRAME: if (frame_tick) begin
                     fire_previous <= fire;
-                    if (mode == UPGRADE) begin
+                    // Pause only between complete frames. No game counters
+                    // run until another P edge returns us to PLAY.
+                    if (mode==PAUSED) begin
+                        if (pause_press) mode <= PLAY;
+                    end else if (mode==PLAY && pause_press) begin
+                        mode <= PAUSED;
+                    end else if (mode == UPGRADE) begin
                         if ((|choice) && accepted_offer!=NO_OFFER) begin
                             case (accepted_offer)
-                                0: power <= power+1'b1;
+                                0: begin power <= power+1'b1; alternating <= 1; end
                                 1: haste <= haste+1'b1;
                                 2: triple <= 1;
                                 3: quick <= quick+1'b1;
@@ -493,7 +560,7 @@ module riot_core #(
                             mode <= PLAY;
                         end
                     end else if (mode != PLAY) begin
-                        if (fire && !fire_previous) begin
+                        if (confirm_press || (fire && !fire_previous)) begin
                             mode <= PLAY;
                             facing <= RIGHT;
                             player_x <= 320; player_y <= 224;
@@ -501,14 +568,17 @@ module riot_core #(
                             score_tens <= 0; score_ones <= 0;
                             seconds_tens <= 6; seconds_ones <= 0;
                             tick_count <= 0;
-                            motion_phase <= 0; player_walk_hold <= 0;
+                            motion_phase <= 0; player_walking <= 0; walk_phase <= 0;
+                            fraction_r <= 0; fraction_l <= 0; fraction_d <= 0; fraction_u <= 0;
+                            travel_x <= 0; travel_y <= 0;
                             spawn_wait <= 0;
                             opening_spawns <= 2;
                             spawn_preview <= 0;
                             boss_wait <= stage_boss_period;
+                            boss_phase_two <= 0;
                             boss_intro_ticks <= 0;
                             grace <= 0; shot_wait <= 0; flash_time <= 0;
-                            next_group <= 0;
+                            next_round <= 0; alternating <= 0;
                             boss_active <= 0;
                             mobs_active <= 0; mobs_fast <= 0; mobs_ranged <= 0;
                             experience <= 0; experience_goal <= FIRST_LEVEL_GOAL; level <= 1;
@@ -524,7 +594,14 @@ module riot_core #(
                 end
                 MOVE: begin
                     motion_phase <= motion_phase+1'b1;
-                    if (player_walk_hold!=0) player_walk_hold <= player_walk_hold-1'b1;
+                    player_walking <= 0;
+                    walk_phase <= player_walking ? walk_phase+1'b1 : 5'd1;
+                    travel_x <= walking_x ? {sum_x[4],!sum_x[4]} : 2'd0;
+                    travel_y <= walking_y ? {sum_y[4],!sum_y[4]} : 2'd0;
+                    if (walking_x && move_right) fraction_r <= sum_x[3:0];
+                    if (walking_x && move_left)  fraction_l <= sum_x[3:0];
+                    if (walking_y && move_down)  fraction_d <= sum_y[3:0];
+                    if (walking_y && move_up)    fraction_u <= sum_y[3:0];
                     if (aim_right || aim_left || aim_down || aim_up)
                         facing <= heading(aim_right,aim_left,aim_down,aim_up);
                     else if (move_right || move_left || move_down || move_up)
@@ -551,21 +628,29 @@ module riot_core #(
                     end else tick_count <= tick_count + 1'b1;
                 end
                 PLAYER_CANDIDATE: begin
-                    next_x <= advance(player_x,MIN_X,MAX_X,player_speed,
-                                      move_right && slide_axis!=2,move_left && slide_axis!=2);
-                    next_y <= advance(player_y,MIN_Y,MAX_Y,player_speed,
-                                      move_down && slide_axis!=1,move_up && slide_axis!=1);
+                    // Test each pixel separately so a two-pixel move can
+                    // use the last free pixel before contact, then slide.
+                    next_x <= advance(player_x,MIN_X,MAX_X,1,
+                                      move_right && step_x,move_left && step_x);
+                    next_y <= advance(player_y,MIN_Y,MAX_Y,1,
+                                      move_down && step_y,move_up && step_y);
                     step <= PLAYER_TEST;
                 end
-                PLAYER_TEST: step <= PLAYER_COMMIT;
+                PLAYER_TEST: step <= PLAYER_CHECK;
+                PLAYER_CHECK: step <= PLAYER_COMMIT;
                 PLAYER_COMMIT: begin
                     if (!blocked) begin
                         player_x <= next_x;
                         player_y <= next_y;
-                        if (next_x!=player_x || next_y!=player_y) player_walk_hold <= 3'd3;
+                        if (next_x!=player_x || next_y!=player_y) player_walking <= 1;
                     end
-                    if (blocked && diagonal && slide_axis<2) begin
+                    if (blocked && travel_x!=0 && travel_y!=0 && slide_axis<2) begin
                         slide_axis <= slide_axis+1'b1;
+                        step <= PLAYER_CANDIDATE;
+                    end else if (!blocked && (travel_x[1] || travel_y[1])) begin
+                        travel_x <= {1'b0,travel_x[1]};
+                        travel_y <= {1'b0,travel_y[1]};
+                        slide_axis <= 0;
                         step <= PLAYER_CANDIDATE;
                     end else step <= MOBS;
                 end
@@ -618,17 +703,17 @@ module riot_core #(
                     next_y <= advance(work_y,MIN_Y,MAX_Y,planned_mob_speed,planned_mob_axes[2],planned_mob_axes[3]);
                     step <= MOB_TEST;
                 end
-                MOB_TEST: step <= MOB_COMMIT;
+                MOB_TEST: step <= MOB_CHECK;
+                MOB_CHECK: step <= MOB_COMMIT;
                 MOB_COMMIT: begin
-                    if (mobs_active[mob_slot] && moving_mob && !blocked) begin
+                    if (can_move && !blocked) begin
                         enemy_x[mob_slot] <= next_x;
                         enemy_y[mob_slot] <= next_y;
                         if (next_x!=work_x || next_y!=work_y)
                             enemy_walk_hold[mob_slot] <= 3'd5;
                         if (planned_mob_axes[1:0]!=0) mobs_left[mob_slot] <= planned_mob_axes[1];
                     end
-                    if (mobs_active[mob_slot] && moving_mob && blocked && slide_axis<2 &&
-                        !dashing && (|chase_axes[1:0]) && (|chase_axes[3:2])) begin
+                    if (can_move && blocked && slide_axis<2 && can_slide) begin
                         slide_axis <= slide_axis+1'b1;
                         step <= MOB_PLAN;
                     end else if (slot == BOSS_SLOT) begin slot <= 0; step <= SPAWN; end
@@ -682,7 +767,8 @@ module riot_core #(
                         step <= SHOTS;
                     end
                 end
-                SPAWN_TEST: step <= SPAWN_CHECK;
+                SPAWN_TEST: step <= SPAWN_COMPARE;
+                SPAWN_COMPARE: step <= SPAWN_CHECK;
                 SPAWN_CHECK: begin
                     if (mob_slot==BOSS_SLOT && blocked) begin
                         // Centers are 64 pixels apart, so each normal enemy can block at most one.
@@ -773,17 +859,19 @@ module riot_core #(
                     end else step <= BOLTS;
                 end
                 FIRE_LANES: begin
-                        shots_active[firing_slot] <= shotgun_selected || spread_now || launch_index == 1;
+                        shots_active[firing_slot] <= 1;
+                        if (!shotgun_selected) next_round <= next_round==11 ? 0 : next_round+1'b1;
                         shot_x[firing_slot] <= !shotgun_selected && spread_now ? lane_x : next_x;
                         shot_y[firing_slot] <= !shotgun_selected && spread_now ? lane_y : next_y;
                         shot_dir[firing_slot] <= facing;
                         shot_age[firing_slot] <= shotgun_selected ? (long_range ? 6'd22 : 6'd15) :
-                                                long_range ? 6'd52 : spread_now ? 6'd24 : 6'd35;
-                        shot_damage[firing_slot] <= power;
-                        if (launch_index == (shotgun_selected ? last_pellet : 3'd2)) begin
-                            shot_wait <= shotgun_selected ? 5'd29-{2'b0,haste} :
+                                                spread_now ? (long_range ? 6'd51 : 6'd24) :
+                                                long_range ? 6'd52 : 6'd35;
+                        shot_damage[firing_slot] <= launch_damage;
+                        if (launch_index == (shotgun_selected ? last_pellet : spread_now ? 3'd2 : 3'd0)) begin
+                            shot_wait <= shotgun_selected ? 5'd29-{haste,1'b0} :
                                          spread_now ? 5'd19-{haste,1'b0} : 5'd9-{2'b0,haste};
-                            next_group <= next_group + 1'b1;
+                            alternating <= ~alternating;
                             flash_time <= 3;
                             shot_sound <= 1;
                             step <= BOLTS;
@@ -813,16 +901,22 @@ module riot_core #(
                     else begin slot <= slot + 1'b1; step <= BOLTS; end
                 end
                 FIRE_BOSS: begin
-                    if (boss_active && !boss_entering && boss_wait==0) begin
+                    // Test once after all player hits. Restart the warning
+                    // even if the old attack was about to fire. MOVE counts
+                    // down before MOB_MOVE locks the aim on the next tick.
+                    if (boss_active && !boss_phase_two && boss_health <= BOSS_MAX_HP/2) begin
+                        boss_phase_two <= 1;
+                        boss_wait <= WARNING_TICKS+1;
+                    end else if (boss_active && !boss_entering && boss_wait==0) begin
                         for (k=0; k<3; k=k+1) begin
                             bolt_x[k] <= advance(boss_aim_x,0,FIELD_X,15,boss_axes[2] && k==2 || boss_axes[3] && k==0,
                                                  boss_axes[2] && k==0 || boss_axes[3] && k==2);
                             bolt_y[k] <= advance(boss_aim_y,0,FIELD_Y,15,boss_axes[0] && k==2 || boss_axes[1] && k==0,
                                                  boss_axes[0] && k==0 || boss_axes[1] && k==2);
-                            bolt_dir[k] <= second_stage && k!=1 ? fan_direction(boss_aim,k==2) : boss_aim;
+                            bolt_dir[k] <= boss_fan && k!=1 ? fan_direction(boss_aim,k==2) : boss_aim;
                         end
                         bolts_active[2:0] <= 3'b111;
-                        boss_wait <= stage_boss_period;
+                        boss_wait <= boss_phase_two ? TICKS_PER_SECOND*2 : stage_boss_period;
                         enemy_strike[BOSS_SLOT] <= CAST_POSE;
                     end
                     slot <= 0;
@@ -861,9 +955,9 @@ module riot_core #(
                     if (mode==PLAY && experience>=experience_goal && level<7) begin
                         experience <= experience-experience_goal;
                         experience_goal <= experience_goal+1'b1;
-                        offer_left <= !long_range && !rng[0] ? 5 : 0;
-                        offer_center <= quick<2 && (haste==4 || rng[1]) ? 3 : 1;
-                        offer_right <= !triple && (hearts==5 || rng[2]) ? 2 :
+                        offer_left <= first_card;
+                        offer_center <= max_speed ? 5 : speed_card;
+                        offer_right <= !spread_now && !triple && first_card!=2 && (hearts==5 || rng[2]) ? 2 :
                                        hearts<5 ? 4 : NO_OFFER;
                         mode <= UPGRADE;
                     end

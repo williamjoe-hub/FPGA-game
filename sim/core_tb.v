@@ -1,6 +1,7 @@
 `timescale 1ns/1ps
 module core_tb;
     reg clk=0, reset=1, return_to_lobby=0, frame_tick=0, fire=0, spread=0, weapon_select=0;
+    reg confirm_press=0, pause_press=0;
     reg [3:0] buttons=0, aim=0;
     reg [2:0] choice=0;
     wire [2:0] mode,facing;
@@ -21,7 +22,7 @@ module core_tb;
     always #5 clk=~clk;
     riot_core #(.TICKS_PER_SECOND(24)) dut(
         .clk(clk),.reset(reset),.return_to_lobby(return_to_lobby),.frame_tick(frame_tick),
-        .buttons(buttons),.aim(aim),.choice(choice),.second_stage(second_stage),
+        .buttons(buttons),.aim(aim),.choice(choice),.pause_press(pause_press),.confirm_press(confirm_press),.second_stage(second_stage),
         .weapon_select(weapon_select),.shotgun_selected(shotgun_selected),
         .fire(fire),.spread(spread),.mode(mode),.player_x(player_x),.player_y(player_y),
         .facing(facing),.hearts(hearts),.seconds_tens(seconds_tens),
@@ -37,7 +38,7 @@ module core_tb;
         begin
             @(negedge clk); frame_tick=1;
             @(negedge clk); frame_tick=0;
-            repeat(192) @(negedge clk);
+            repeat(256) @(negedge clk);
             if (dut.step!==0) $fatal(1,"Game update did not finish within one blanking period");
         end
     endtask
@@ -54,6 +55,51 @@ module core_tb;
     endtask
 
 
+    // At 24 ticks/s the warning is 16 ticks, the new interval is 48.
+    task check_half_health(input hangar);
+        reg [15:0] paused_rng;
+        reg [7:0] frozen_tick;
+        begin
+            clean_start();
+            return_to_lobby=1; step_frame(); return_to_lobby=0;
+            choice=hangar ? 2 : 1; step_frame(); choice=0;
+            confirm_press=1; step_frame(); confirm_press=0;
+            dut.spawn_wait=200; dut.boss_active=1; dut.mobs_active=16;
+            dut.enemy_x[4]=220; dut.enemy_y[4]=224; dut.enemy_hp[4]=19;
+            dut.boss_wait=2; step_frame();
+            if (dut.boss_phase_two || !boss_warning) $fatal(1,"Early phase change");
+            // Hit on the old attack deadline. The new pattern must get a
+            // full warning, not fire immediately with the previous aim.
+            dut.shots_active=1; dut.shot_x[0]=213; dut.shot_y[0]=224;
+            dut.shot_dir[0]=0; dut.shot_damage[0]=1; dut.shot_age[0]=5;
+            step_frame();
+            if (!dut.boss_phase_two || boss_health!==18 || dut.boss_wait!==17 || bolts_active!==0)
+                $fatal(1,"Half-health transition");
+            step_frame();
+            if (!boss_warning || dut.boss_aim!==0 || dut.boss_aim_x!==220)
+                $fatal(1,"New attack did not lock during warning");
+            pause_press=1; step_frame(); pause_press=0;
+            frozen_tick=dut.tick_count; paused_rng=dut.rng;
+            buttons=1; fire=1;
+            repeat(30) step_frame();
+            if (mode!==5 || dut.tick_count!==frozen_tick || dut.boss_wait!==16 ||
+                dut.rng!==paused_rng || player_x!==320 || player_y!==224 || shots_active!==0 || bolts_active!==0)
+                $fatal(1,"Pause did not freeze the warning and playfield");
+            buttons=0; fire=0; pause_press=1; step_frame(); pause_press=0;
+            if (mode!==1 || dut.boss_wait!==16) $fatal(1,"Resume consumed a tick");
+            repeat(15) step_frame();
+            if (!boss_warning || bolts_active!==0) $fatal(1,"Short warning after resume");
+            step_frame();
+            if (bolts_active[2:0]!==7 || dut.boss_wait!==48 || dut.bolt_dir[1]!==0 ||
+                dut.bolt_dir[0]!== (hangar ? 0 : 6) || dut.bolt_dir[2]!== (hangar ? 0 : 4))
+                $fatal(1,"Wrong second phase pattern or period");
+            dut.seconds_tens=0; dut.seconds_ones=1; dut.tick_count=23; step_frame();
+            confirm_press=1; step_frame(); confirm_press=0;
+            if (mode!==1 || dut.boss_phase_two || boss_active || second_stage!==hangar)
+                $fatal(1,"Retry carried over phase");
+        end
+    endtask
+
     reg seen_warning,seen_bolts;
     reg [9:0] arrival_x,arrival_y;
     reg [2:0] walk_pose;
@@ -63,7 +109,7 @@ module core_tb;
         buttons=4'b0001; step_frame();
         if (player_x!==321 || facing!==0) $fatal(1,"Right movement");
         buttons=4'b1000; step_frame();
-        if (player_y!==222 || facing!==3) $fatal(1,"Up movement");
+        if (player_y!==223 || facing!==3) $fatal(1,"Up movement");
         buttons=0;
         repeat(18) step_frame();
         if (shots_active!==0) $fatal(1,"Fired without button");
@@ -75,10 +121,10 @@ module core_tb;
 
         clean_start();
         buttons=4'b1001; aim=4'b0110; fire=1; step_frame();
-        if (player_x!==321 || player_y!==223 || facing!==5 || dut.shot_dir[1]!==5)
+        if (player_x!==321 || player_y!==223 || facing!==5 || dut.shot_dir[0]!==5)
             $fatal(1,"Independent diagonal movement and fire");
         buttons=0; fire=0; step_frame();
-        if (dut.shot_x[1]!==303 || dut.shot_y[1]!==241)
+        if (dut.shot_x[0]!==303 || dut.shot_y[0]!==241)
             $fatal(1,"Diagonal projectile did not advance on both axes");
 
         clean_start();
@@ -222,13 +268,18 @@ module core_tb;
         repeat(7) step_frame();
         if (mode!==2 || boss_active!==0 || score_ones!==1 || bolts_active!==0)
             $fatal(1,"Defeating the boss did not win");
-        fire=0;step_frame();fire=1;step_frame();fire=0;
+        // The final shot is still held. Only a new menu press may retry.
+        step_frame();
+        if (mode!==2) $fatal(1,"Held fire skipped the win screen");
+        confirm_press=1; step_frame(); confirm_press=0; fire=0;
         if (mode!==1 || score_ones!==0 || hearts!==5 || shots_active!==0 || mobs_active!==0)
             $fatal(1,"Restart did not clear run state");
 
         dut.seconds_tens=0; dut.seconds_ones=1;
         repeat(24) step_frame();
         if (mode!==3 || seconds_ones!==0) $fatal(1,"Timeout did not lose");
+        fire=1; step_frame(); fire=0;
+        if (mode!==1) $fatal(1,"Fresh fire press did not retry");
         clean_start();
         dut.hearts=1; dut.mobs_active=1; dut.enemy_x[0]=player_x; dut.enemy_y[0]=player_y;
         step_frame();
@@ -249,9 +300,16 @@ module core_tb;
         step_frame();
         if (bolts_active[2:0]!==3'b111 || dut.bolt_dir[0]!==6 || dut.bolt_dir[1]!==0 ||
             dut.bolt_dir[2]!==4) $fatal(1,"Hangar Boss fan shot");
+        buttons=4'b0010;
         @(negedge clk); return_to_lobby=1;
         @(negedge clk); return_to_lobby=0;
+        step_frame();
         if (mode!==0 || !second_stage) $fatal(1,"Lobby return should remember the selection");
+        buttons=0; step_frame();
+        buttons=4'b0010; choice=3'b010; step_frame(); choice=0;
+        step_frame();
+        if (!second_stage) $fatal(1,"A held direction overrode explicit stage selection");
+        buttons=0;
         weapon_select=1; step_frame(); weapon_select=0;
         if (mode!==0 || !shotgun_selected) $fatal(1,"Lobby shotgun selection");
         fire=1; step_frame();
@@ -273,7 +331,9 @@ module core_tb;
         step_frame();
         if (dut.shot_x[5]-dut.shot_x[6]!==6 || dut.shot_y[6]-dut.shot_y[5]!==6)
             $fatal(1,"Upgraded diagonal pellets must keep their forward direction");
-        $display("PASS core movement, independent aim, hold-fire, collision, rush, ranged damage, upgrade draft, boss and restart");
+        check_half_health(0);
+        check_half_health(1);
+        $display("PASS pause, half-health patterns, core movement, independent aim, hold-fire, collision, rush, ranged damage, upgrade draft, boss and restart");
         $finish;
     end
 endmodule

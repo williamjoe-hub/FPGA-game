@@ -5,11 +5,11 @@ module ps2_keyboard #(
 ) (
     input wire clk, reset,
     input wire ps2_clk, ps2_data,
-    output wire [3:0] direction,
+    output wire [3:0] wasd, arrows,
     output wire [3:0] aim,
     output reg [2:0] choice_press,
     output wire fire, escape,
-    output reg action_press, weapon_press
+    output reg fire_press, enter_press, weapon_press, pause_press, keys_cleared
 );
     // The board's USB host translates HID keys into PS/2 Set 2 scan codes.
     // Synchronize both inputs to the game clock and filter short clock glitches.
@@ -25,11 +25,12 @@ module ps2_keyboard #(
     reg [$clog2(INTERBIT_CYCLES+1)-1:0] receive_timeout;
     reg [$clog2(PREFIX_CYCLES+1)-1:0] prefix_timeout;
     reg extended_code, release_code;
-    reg [18:0] keys;
+    reg [19:0] keys;
     reg [4:0] key_index;
 
     // Keep aliases independent so releasing one does not release the other.
-    assign direction = keys[3:0] | keys[7:4];
+    assign wasd = keys[3:0];
+    assign arrows = keys[7:4];
     assign aim = keys[14:11];
     assign fire = keys[8];
     assign escape = keys[10];
@@ -55,6 +56,7 @@ module ps2_keyboard #(
             9'h01e: key_index = 16; // 2
             9'h026: key_index = 17; // 3
             9'h00d: key_index = 18; // Tab
+            9'h04d: key_index = 19; // P
             default: key_index = 31;
         endcase
     end
@@ -62,9 +64,12 @@ module ps2_keyboard #(
     always @(posedge clk) begin
         clock_sync <= {clock_sync[0],ps2_clk};
         data_sync <= {data_sync[0],ps2_data};
-        action_press <= 0;
+        fire_press <= 0;
+        enter_press <= 0;
         weapon_press <= 0;
+        pause_press <= 0;
         choice_press <= 0;
+        keys_cleared <= 0;
 
         if (reset) begin
             clock_history <= 8'hff;
@@ -77,6 +82,7 @@ module ps2_keyboard #(
             extended_code <= 0;
             release_code <= 0;
             keys <= 0;
+            keys_cleared <= 1;
         end else begin
             clock_history <= {clock_history[6:0],clock_sync[1]};
             if (clock_history == 8'hff) filtered_clock <= 1;
@@ -88,6 +94,7 @@ module ps2_keyboard #(
                     extended_code <= 0;
                     release_code <= 0;
                     keys <= 0;
+                    keys_cleared <= 1;
                 end
             end
 
@@ -109,6 +116,7 @@ module ps2_keyboard #(
                         release_code <= 0;
                         prefix_timeout <= 0;
                         keys <= 0;
+                        keys_cleared <= 1;
                     end else if (scan_code == 8'he0) begin
                         extended_code <= 1;
                         prefix_timeout <= PREFIX_CYCLES;
@@ -121,16 +129,18 @@ module ps2_keyboard #(
                         prefix_timeout <= 0;
                         if (scan_code == 8'haa) begin
                             keys <= 0; // A newly attached keyboard completed its self-test.
-                        end else if (key_index <= 18) begin
+                            keys_cleared <= 1;
+                        end else if (key_index <= 19) begin
                             keys[key_index] <= !release_code;
-                            action_press <= !release_code && !keys[key_index] &&
-                                            (key_index == 8 || key_index == 9);
                             if (!release_code && !keys[key_index])
                                 case (key_index)
+                                    8: fire_press <= 1;
+                                    9: enter_press <= 1;
                                     15: choice_press <= 3'b001;
                                     16: choice_press <= 3'b010;
                                     17: choice_press <= 3'b100;
                                     18: weapon_press <= 1;
+                                    19: pause_press <= 1;
                                     default: choice_press <= 0;
                                 endcase
                         end
@@ -144,6 +154,7 @@ module ps2_keyboard #(
                     release_code <= 0;
                     prefix_timeout <= 0;
                     keys <= 0;
+                    keys_cleared <= 1;
                 end
             end
         end

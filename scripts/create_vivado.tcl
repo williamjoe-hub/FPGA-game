@@ -15,8 +15,9 @@ set project_name riot_nexys_a7_${variant}
 set project_dir [file join $root build vivado-${variant}]
 create_project $project_name $project_dir -part $part
 add_files -norecurse [glob -directory [file join $root rtl] *.v]
-add_files -norecurse [file join $root rtl sprites.mem]
-set_property file_type {Memory Initialization Files} [get_files sprites.mem]
+set roms [glob -directory [file join $root rtl] *.mem]
+add_files -norecurse $roms
+set_property file_type {Memory Initialization Files} [get_files $roms]
 add_files -fileset constrs_1 -norecurse [file join $root constraints nexys_a7.xdc]
 add_files -fileset sim_1 -norecurse [glob -directory [file join $root sim] *.v]
 set_property top nexys_riot [get_filesets sources_1]

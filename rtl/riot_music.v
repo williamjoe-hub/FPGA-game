@@ -3,7 +3,7 @@
 module riot_music (
     input wire clk, reset, mute,
     input wire [2:0] mode,
-    input wire boss_active,
+    input wire boss_active, second_stage,
     input wire shot_sound, hit_sound, hurt_sound, shotgun_selected,
     output reg pwm
 );
@@ -14,6 +14,7 @@ module riot_music (
     wire sample_tick = &sample_clock;
 
     localparam [1:0] TITLE=0, BATTLE=1, BOSS=2, SILENT=3;
+    wire paused = mode==5;
     wire [1:0] requested_track = mode==0 ? TITLE :
         (mode==1 || mode==4) ? (boss_active ? BOSS : BATTLE) : SILENT;
     reg [1:0] track;
@@ -111,6 +112,70 @@ module riot_music (
         end
     endfunction
 
+    // One triangle voice for menu and result cues. A beat is 4096 samples
+    // (84 ms). Leave the first beat free for the last hit or hurt sound.
+    localparam [2:0] LOBBY=0, WON=2, LOST=3, UPGRADE=4;
+    localparam [14:0] CUE_DONE=15'h7fff;
+    reg [2:0] cue_mode;
+    reg previous_stage, previous_weapon;
+    reg [14:0] cue_age;
+    wire [2:0] cue_beat = cue_age[14:12];
+    reg [4:0] menu_note, cue_note;
+    reg [19:0] cue_step, cue_phase;
+    reg signed [7:0] cue_tone, cue_gain;
+    reg signed [15:0] cue_sample;
+    wire signed [7:0] cue_mix = cue_mode==LOBBY ? (cue_sample >>> 10) : (cue_sample >>> 9);
+    reg signed [7:0] feedback_mix;
+    always @* begin
+        case ({cue_mode,cue_beat})
+            {LOBBY,3'd0}: cue_note = menu_note;
+            {WON,3'd1}: cue_note = 15; // C5 E5 G5 C6
+            {WON,3'd2}: cue_note = 17;
+            {WON,3'd3}: cue_note = 19;
+            {WON,3'd4}, {WON,3'd5}: cue_note = 22;
+            {LOST,3'd1}: cue_note = 10; // E4 C4 A3
+            {LOST,3'd2}, {LOST,3'd3}: cue_note = 8;
+            {LOST,3'd4}, {LOST,3'd5}: cue_note = 6;
+            {UPGRADE,3'd1}: cue_note = 17; // E5 G5 C6
+            {UPGRADE,3'd2}: cue_note = 19;
+            {UPGRADE,3'd3}: cue_note = 22;
+            default: cue_note = 0;
+        endcase
+    end
+
+    // Give sustained notes one continuous attack and decay across both beats.
+    wire long_note = (cue_mode==LOST && cue_beat>=2) || (cue_mode==WON && cue_beat>=4);
+    wire [11:0] cue_position = long_note ? cue_age[12:1] : cue_age[11:0];
+    always @(posedge clk) begin
+        if (reset) begin
+            cue_mode <= LOBBY; previous_stage <= 0; previous_weapon <= 0;
+            menu_note <= 0; cue_age <= CUE_DONE;
+            cue_phase <= 0; cue_step <= 0; cue_tone <= 0; cue_gain <= 0;
+            cue_sample <= 0; feedback_mix <= 0;
+        end else begin
+            cue_step <= phase_step(cue_note);
+            if (cue_note==0) cue_gain <= 0;
+            else if (cue_position<128) cue_gain <= {1'b0,cue_position[6:0]};
+            else cue_gain <= {1'b0,~cue_position[11:5]};
+            cue_tone <= triangle(cue_phase);
+            cue_sample <= cue_tone * cue_gain;
+            feedback_mix <= effect_mix + cue_mix;
+            if (sample_tick) begin
+                cue_mode <= mode;
+                previous_stage <= second_stage;
+                previous_weapon <= shotgun_selected;
+                cue_phase <= cue_phase + cue_step;
+                if (mode!=cue_mode)
+                    cue_age <= (mode==WON || mode==LOST || mode==UPGRADE) ? 0 : CUE_DONE;
+                else if (mode==LOBBY && (second_stage!=previous_stage || shotgun_selected!=previous_weapon)) begin
+                    menu_note <= second_stage!=previous_stage ? (second_stage ? 19 : 15) :
+                                                              (shotgun_selected ? 13 : 17);
+                    cue_age <= 0;
+                end else if (cue_age!=CUE_DONE) cue_age <= cue_age+1'b1;
+            end
+        end
+    end
+
     always @(posedge clk) begin
         if (reset) begin
             sample_clock <= 0; duty <= 8'd128; pwm <= 0;
@@ -134,11 +199,12 @@ module riot_music (
             // Audio events can arrive between samples, including during the game's blanking update.
             pending_effect <= sample_tick ? NO_EFFECT : next_effect;
             if (sample_tick) begin
-                if (track!=requested_track) begin
+                // Preserve song position while keeping the PWM clock running.
+                if (!paused && track!=requested_track) begin
                     track <= requested_track;
                     song_step <= 0; note_age <= 0;
                     melody_phase <= 0; bass_phase <= 0;
-                end else begin
+                end else if (!paused) begin
                     if (note_age==step_duration-1) begin
                         note_age <= 0;
                         song_step <= song_step+1'b1;
@@ -186,9 +252,9 @@ module riot_music (
                     default: effect_mix <= 0;
                 endcase
 
-                if (mute) duty <= 8'd128;
-                else if (track==SILENT || track!=requested_track) duty <= 8'd128 + effect_mix;
-                else duty <= 8'd128 + music_under_effect + effect_mix;
+                if (mute || paused) duty <= 8'd128;
+                else if (track==SILENT || track!=requested_track) duty <= 8'd128 + feedback_mix;
+                else duty <= 8'd128 + music_under_effect + feedback_mix;
             end
         end
     end
